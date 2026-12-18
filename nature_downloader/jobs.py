@@ -145,7 +145,7 @@ def history(home):
             continue
 
 
-def snapshot(root, manifest, *, phase, status, rows=(), current=None, delivered=None, event=None, checking=(), downloads=None, peak=0, limit=1):
+def snapshot(root, manifest, *, phase, status, rows=(), current=None, delivered=None, event=None, checking=(), downloads=None, peak=0, limit=1, concurrency=None):
     results = [dict(r) for r in manifest["results"]]
     for row in rows:
         item = results[row["index"] - 1]
@@ -157,6 +157,8 @@ def snapshot(root, manifest, *, phase, status, rows=(), current=None, delivered=
                 unattempted=[r["index"] for r in results if paused(r)],
                 results=results, counts=counts, checking=list(checking),downloads=downloads or {},
                 peak_downloads=peak,download_limit=limit)
+    if concurrency is not None:
+        data["concurrency"] = concurrency
     write_report(root / "task.json", data)
     if phase in ("planned", "complete", "stopped"):
         write_csv(root / ("任务清单.csv" if phase == "planned" else "任务结果.csv"), data)
@@ -226,7 +228,8 @@ def publish_task(dashboard, manifest):
     snapshot(dashboard.path.parent, manifest, phase=report["phase"], status=report["status"],
              rows=report["results"], current=current, event=dashboard.event,
              checking=report.get("checking_indices", ()), downloads=report.get("downloads"),
-             peak=report.get("peak_downloads",0),limit=report.get("download_limit",1),
+             peak=report.get("peak_downloads",0), limit=report.get("download_limit",1),
+             concurrency=report.get("concurrency"),
              delivered=dashboard.delivered if report["status"] == "running" else None)
 
 

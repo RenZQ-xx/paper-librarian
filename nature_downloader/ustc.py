@@ -68,4 +68,6 @@ EXTENDED_SHARED: frozenset[str] = frozenset()
 # Royal uses its article menu, without a standalone dashboard renewal URL.
 ARTICLE_SSO = frozenset({"Royal Society"})
 BROWSER_ONLY = frozenset({"arXiv", "Quantum", "Rinton Press"})
+SHARED_DELIVERY = frozenset({"Trusted PDF", "MDPI", "LMU edoc", "De Gruyter Brill"})
+BROWSER_ONLY |= SHARED_DELIVERY
 SHARED_BROWSER = SHARED_PUBLISHERS | ARTICLE_SSO | BROWSER_ONLY

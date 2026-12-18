@@ -256,7 +256,8 @@ def deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready, 
         elif metrics is not None:
             metrics.update(source="MIT DSpace (verified local copy)")
     elif urlsplit(doc.url).hostname == "naos-be.zcu.cz":
-        data = _archive_bytes(doc)
+        from .archive_io import archive_request
+        data = archive_request(page, _archive_bytes, doc)
     else:
         data = request_pdf(page, doc.url, metrics=metrics, max_redirects=0)
     if checksum and md5(data, usedforsecurity=False).hexdigest() != checksum:

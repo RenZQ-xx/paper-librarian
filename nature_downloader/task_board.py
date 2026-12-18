@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
@@ -30,6 +30,34 @@ COLORS = {"ok":"#00745e", "held":"#945910", "needs_action":"#945910", "error":"#
           "checking":"#1664b3", "running":"#1664b3", "ready":"#1664b3", "duplicate":"#65798a"}
 PHASES = {"planned":"规划完成", "preflight":"集中认证", "preflight_complete":"认证结束",
           "downloading":"下载中", "complete":"任务结束", "stopped":"已停止"}
+
+
+class DownloadLoad(QWidget):
+    """Live slots during delivery, elapsed-time step chart afterwards."""
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(154, 24)
+        self.stats = {}
+        self.limit = 1
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        fill, base = QColor("#008475"), QColor("#dbe9eb")
+        width, height = self.width(), self.height()
+        points = self.stats.get("timeline")
+        if points and points[-1][0] > 0:
+            painter.fillRect(self.rect(), base)
+            scale = width / points[-1][0]
+            for (start, count), (end, _) in zip(points, points[1:]):
+                x = round(start * scale)
+                h = round(height * count / self.limit)
+                painter.fillRect(x, height - h, round(end * scale) - x, h, fill)
+        else:
+            for i in range(self.limit):
+                x = i * width // self.limit
+                painter.fillRect(x, 4, width // self.limit - 2, height - 8,
+                                 fill if i < self.stats.get("active", 0) else base)
+        painter.end()
 
 
 def label(text="", style=""):
@@ -188,13 +216,22 @@ class TaskBoard(QWidget):
         self.now.setMinimumWidth(1)
         self.now.hide()
         status.addWidget(self.now)
-        self.tail = QCheckBox("收尾时允许平台内并行（APS 最多 2 页）")
+        self.load = DownloadLoad()
+        self.resources = label("", "color:#28566c")
+        self.resources.setWordWrap(True)
+        load_row = QHBoxLayout()
+        load_row.addWidget(self.load)
+        load_row.addWidget(self.resources, 1)
+        status.addLayout(load_row)
+        self.load.hide()
+        self.resources.hide()
+        self.tail = QCheckBox("动态分配空闲工作页（APS 最多 2 页）")
         self.tail.setObjectName("quantumOption")
-        self.tail.setToolTip("仅剩一至两个平台时启用，总路数不超过所选上限。取消勾选可保持同平台逐篇下载。")
+        self.tail.setToolTip("各平台优先获得一页，之后按预计剩余耗时分配空闲页，总路数不超过所选上限。取消勾选可保持同平台逐篇下载。")
         self.tail.setChecked(True)
         self.tail.hide()
         self.ieee_pages = LimitCombo()
-        self.ieee_pages.setAccessibleName("IEEE 收尾下载页上限")
+        self.ieee_pages.setAccessibleName("IEEE 动态下载页上限")
         for n in (1, 2, 3):
             self.ieee_pages.addItem(f"IEEE 最多 {n} 页" + ("（实验）" if n > 1 else ""), n)
         self.ieee_pages.setCurrentIndex(0)
@@ -321,6 +358,8 @@ class TaskBoard(QWidget):
         self.split.setVisible(bool(self.root and not self.importing))
         self.empty.setVisible(not self.root and not self.importing)
         if self.importing:
+            self.load.hide()
+            self.resources.hide()
             self.now.hide()
             self.quantum.hide()
             self.tail.hide()
@@ -407,6 +446,31 @@ class TaskBoard(QWidget):
             except OSError as e:
                 QMessageBox.warning(self, "停止失败", str(e))
 
+    def render_load(self, stats, limit, peak):
+        self.load.setVisible(bool(stats))
+        self.resources.setVisible(bool(stats))
+        if not stats:
+            return
+        self.load.stats, self.load.limit = stats, max(1, limit)
+        self.load.update()
+        waiting = stats["waiting_profiles"]
+        if self.active:
+            prefix = (f"活跃 {len(stats['by_platform'])} 个平台    空闲 {stats['idle']} / {limit} 路"
+                      f"    等待席位 {len(waiting)}")
+        else:
+            prefix = f"并行度随时间变化    上限 {limit} 路    单路 {stats['seconds_by_workers'].get('1', 0):.1f} 秒"
+        self.resources.setText(prefix + f"    平均 {stats['average']:.2f} 路    峰值 {peak} 路"
+                               f"    利用率 {stats['utilization']:.1%}")
+        detail = ["下载阶段按时间加权，包含打开页面、等待响应及校验。利用率为平均路数除以上限。"]
+        if waiting:
+            detail.append("等待浏览器席位  " + "、".join(waiting))
+        for pub, seconds in stats["profile_wait_seconds"].items():
+            detail.append(f"{pub} 等待席位 {seconds:.1f} 秒")
+        for n, seconds in sorted(stats["seconds_by_workers"].items(), key=lambda pair: int(pair[0])):
+            detail.append(f"{n} 路    {seconds:.1f} 秒")
+        self.load.setToolTip("\n".join(detail))
+        self.resources.setToolTip(self.load.toolTip())
+
     def render(self, active):
         d = self.data
         phase = d["phase"]
@@ -414,6 +478,8 @@ class TaskBoard(QWidget):
         current = d.get("current") if self.active else None
         self.phase.setText("上次运行中断" if d["status"] == "running" and not active else
                            "已停止" if d["status"] == "cancelled" else PHASES.get(phase, phase))
+        stats = d.get("concurrency", {})
+        self.render_load(stats, d.get("download_limit", 1), d.get("peak_downloads", 0))
         downloads = d.get("downloads",{}) if self.active else {}
         self.now.setVisible(bool(current or downloads))
         if downloads:
@@ -451,7 +517,7 @@ class TaskBoard(QWidget):
         copies = sum(bool(r.get("fallback_url")) for r in d["results"])
         if copies:
             self.line.setText(self.line.text() + f"    ·    含作者版 {copies} 篇")
-        if not self.active and d.get("peak_downloads",0)>1:
+        if not stats and not self.active and d.get("peak_downloads",0)>1:
             self.overview.setText(self.overview.text()+f"    ·    峰值 {d['peak_downloads']} 路")
         order = {"shared":0, "browser":1, "individual":1, "public":2, "held":3}
         self.names = sorted(groups, key=lambda pub:(order[groups[pub][0]["route"]],pub))
@@ -469,8 +535,12 @@ class TaskBoard(QWidget):
             color = "#536c80"
             if kind == "held":
                 status, color = "已搁置", COLORS["held"]
+            elif self.active and pub in stats.get("waiting_profiles", ()):
+                status, color = "等待席位", COLORS["held"]
             elif pub in downloads or any(r["index"] == current for r in rows) or (self.active and pub in states):
                 status = "下载中" if phase == "downloading" else "等候登录" if states.get(pub) == "queued_sso" else "认证中"
+                if phase == "downloading" and pub in stats.get("by_platform", {}):
+                    status = f"下载中 {stats['by_platform'][pub]} 路"
                 color = COLORS["running"]
             elif n["ok"] == total:
                 status, color = "已完成", COLORS["ok"]
@@ -499,6 +569,8 @@ class TaskBoard(QWidget):
             journals = sorted({r["journal"] for r in rows if r.get("journal")})
             profile = "共用浏览器" if shared_browser(rows[0]) else "独立浏览器"
             tip = f"{pub} · {route} · {profile}\n"+"\n".join(journals)
+            if self.active and phase == "downloading":
+                tip += f"\n在办及待下载 {n['ready']} 篇"
             tip += f"\n随平台暂停、未尝试 {sum(paused(r) for r in rows)} 篇"
             cell(self.platforms, i, 0, pub, tip=tip)
             cell(self.platforms, i, 1, status, color, tip)

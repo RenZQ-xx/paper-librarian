@@ -126,6 +126,38 @@ class DesktopTests(unittest.TestCase):
             self.w.refresh()
             self.assertFalse(self.w.show_tasks)
 
+    def test_download_capacity_and_queue_in_task_board(self):
+        from nature_downloader.jobs import prepare, snapshot
+        from nature_downloader.concurrency import DownloadMeter
+        root = self.center.home / "load"
+        source = self.center.home / "load.txt"
+        source.write_text("10.1038/nature01939\n10.17487/rfc9340", "utf8")
+        data = prepare(source, root, self.center)
+        board = self.w.jobs
+        now = 0
+        meter = DownloadMeter(4, clock=lambda: now)
+        meter.article("Nature", 1, None)
+        meter.queued("RFC Editor")
+        now = 2
+        report = {}
+        meter.publish(report)
+        board.data = snapshot(root, data, phase="downloading", status="running",
+                              downloads={"Nature": 1}, limit=4, peak=1, concurrency=report["concurrency"])
+        board.render(True)
+        self.assertIn("空闲 3 / 4", board.resources.text())
+        self.assertIn("25.0%", board.resources.text())
+        self.assertEqual(board.platforms.item(board.names.index("RFC Editor"), 1).text(), "等待席位")
+        self.assertIn("1 路", board.platforms.item(board.names.index("Nature"), 1).text())
+        self.assertFalse(board.load.grab().isNull())
+        meter.publish(report, final=True)
+        board.data.update(status="cancelled", phase="stopped", concurrency=report["concurrency"])
+        board.render(False)
+        self.assertIn("单路 2.0 秒", board.resources.text())
+        self.assertFalse(board.load.grab().isNull())
+        board.data.pop("concurrency")
+        board.render(False)
+        self.assertTrue(board.load.isHidden())
+
     def test_carsi_preference_is_separate_from_attribute_release(self):
         from nature_downloader import ustc_consent
         with patch.multiple(ustc_consent, TERMS_SETTING=self.center.home/"terms",

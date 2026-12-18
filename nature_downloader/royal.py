@@ -2,7 +2,6 @@
 import hashlib
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
 from time import perf_counter
@@ -14,7 +13,7 @@ from pypdf.errors import PyPdfError
 
 from . import pmc
 from .access import Evidence
-from .parallel_auth import current_lane
+from .archive_io import archive_request as _pmc_request
 from .resolver import NEW_DOIS, ROYAL, TaskError, additional_page, identify_article
 from .timing import measure
 from .validator import validate_pdf
@@ -222,18 +221,6 @@ def _caltech_record(page, doi):
     if len(checks) == 1:
         return PublishedCopy("caltech_authors", record, citation_title(page), link, checks.pop().lower())
     return None
-
-
-def _pmc_request(page, fn, value):
-    # urllib blocks the Playwright dispatcher. Only pass plain strings to the
-    # worker, leaving every browser operation on the shared session thread.
-    if current_lane.get() is None and not getattr(page.context, "_parallel_delivery", False):
-        return fn(value)
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="royal-pmc") as worker:
-        result = worker.submit(fn, value)
-        while not result.done():
-            page.wait_for_timeout(50)
-        return result.result()
 
 
 def find_copy(page, doi):

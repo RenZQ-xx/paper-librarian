@@ -135,7 +135,7 @@ def main(*, agent: bool = False) -> int:
         parser.add_argument("--quantum-arxiv", action="store_true",
                             help="Quantum 连接故障时向 OpenAlex 查询公开 DOI，验证 arXiv 作者版")
         parser.add_argument("--ieee-tail-pages", type=int, choices=(1,2,3),
-                            help="IEEE 收尾下载工作页上限，默认 1，2 和 3 为实验选项")
+                            help="IEEE 动态下载工作页上限，默认 1，2 和 3 为实验选项")
         parser.add_argument("--no-tail-parallel", action="store_true", help="保持平台间并行，每个平台只用一个下载工作页")
         parser.add_argument("--download-workers", type=int, choices=range(1,15),
                             help="无人值守下载总并行上限，默认 14，设为 1 可串行")

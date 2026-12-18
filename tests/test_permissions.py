@@ -342,6 +342,20 @@ class CenterTest(TestCase):
                 with self.center.task():
                     self.fail()
 
+    def test_shared_delivery_honors_existing_server_deadline_without_copying_access(self):
+        from datetime import datetime, timedelta, timezone
+        from nature_downloader.permissions import CATALOG
+        until = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        for pub in ("MDPI", "Trusted PDF", "LMU edoc", "De Gruyter Brill"):
+            self.center.remember(dict(publisher=pub, profile="individual", status="error",
+                                      code="rate_limited", retry_not_before_utc=until))
+            result = self.run_task(CATALOG[pub]["url"])["results"][0]
+            self.assertEqual(result["profile"], "shared")
+            self.assertEqual(result["code"], "rate_limited")
+            self.assertEqual(result["retry_not_before_utc"], until)
+            self.assertEqual(self.center.observation(pub, "shared")["state"], "unknown")
+        self.assertFalse(self.calls)
+
     def test_verified_profiles_default_to_shared_without_copying_observations(self):
         promoted = {"Science", "Optica Publishing Group", "ACM Digital Library",
                     "Oxford Academic", "World Scientific"}
@@ -350,7 +364,10 @@ class CenterTest(TestCase):
         items = self.center.snapshot()["items"]
         shared = {i["pub"]:i["state"] for i in items if i["default"] and i["profile"]=="shared"}
         extras = {i["pub"] for i in items if i["default"] and i["browser_only"]}
-        self.assertEqual(extras, {"Quantum", "arXiv", "Rinton Press"})
+        from nature_downloader.ustc import BROWSER_ONLY
+        self.assertEqual(extras, BROWSER_ONLY)
+        self.assertTrue({"Quantum", "arXiv", "Rinton Press"}.issubset(extras))
+        self.assertTrue({"MDPI", "Trusted PDF", "LMU edoc", "De Gruyter Brill"}.issubset(extras))
         self.assertTrue(extras.issubset(shared))
         self.assertEqual(len(set(shared) - extras), 15)
         self.assertFalse(any(i["public"] for i in items if i["pub"] in {"Rinton Press", "Royal Society"}))

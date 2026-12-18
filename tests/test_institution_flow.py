@@ -130,7 +130,8 @@ class InstitutionTests(unittest.TestCase):
             self.assertEqual(extended.shared,SHAREABLE)
             from nature_downloader.ustc import SHARED_PUBLISHERS
             self.assertEqual(len(SHARED_PUBLISHERS),14)
-            self.assertEqual(extended.shared - SHARED_PUBLISHERS, {"arXiv", "Quantum", "Rinton Press", "Royal Society"})
+            self.assertEqual(extended.shared - SHARED_PUBLISHERS, {"arXiv", "Quantum", "Rinton Press", "Royal Society",
+                              "Trusted PDF", "MDPI", "LMU edoc", "De Gruyter Brill"})
             self.assertEqual(default.shared,extended.shared)
             self.assertFalse(Sessions(stack,True).shared)
             for pub in ("Science","Optica Publishing Group","ACM Digital Library","Oxford Academic","World Scientific"):

@@ -16,6 +16,39 @@ from nature_downloader.tabs import auxiliary_page
 from tests import test_parallel_auth as fixtures
 from tests.test_workflow import make_pdf
 
+class MeterTests(unittest.TestCase):
+    def test_weighted_time_includes_idle_and_serial_work(self):
+        from nature_downloader.concurrency import DownloadMeter
+        now = 0
+        meter = DownloadMeter(4, clock=lambda: now)
+        report = {}
+        now = 1
+        meter.article("APS", 1, None)
+        now = 2
+        meter.article("APS", 2, None)
+        meter.queued("RFC Editor")
+        now = 4
+        meter.publish(report)
+        self.assertEqual(report["concurrency"]["waiting_profiles"], ["RFC Editor"])
+        self.assertEqual(report["concurrency"]["by_platform"], {"APS": 2})
+        meter.article("APS", 1, "ok")
+        now = 5
+        meter.article("APS", 2, "ok")
+        meter.resume("RFC Editor")
+        meter.article("RFC Editor", 3, None)
+        now = 7
+        meter.article("RFC Editor", 3, "ok")
+        now = 8
+        meter.publish(report, final=True)
+        stats = report["concurrency"]
+        self.assertEqual(stats["average"], 1)
+        self.assertEqual(stats["utilization"], .25)
+        self.assertEqual(stats["seconds_by_workers"], {"0": 2, "1": 4, "2": 2})
+        self.assertEqual(stats["profile_wait_seconds"], {"RFC Editor": 3})
+        self.assertEqual(stats["timeline"][-1], (8, 0))
+        self.assertEqual(report["peak_downloads"], 2)
+
+
 class DeliveryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -78,6 +111,46 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual({r["profile"] for r in report["results"]}, {"shared"})
         self.assertEqual([r["route"] for r in report["results"]], ["public","public","browser","shared","shared"])
         self.assertEqual({call.args[1] for call in check.call_args_list}, set(urls[2:]))
+
+    def test_archive_and_journal_tabs_share_one_browser_without_school_login(self):
+        from nature_downloader.permissions import CATALOG
+        pubs = ["Trusted PDF", "LMU edoc", "MDPI", "De Gruyter Brill"]
+        urls = [CATALOG[p]["url"] for p in pubs]
+        launches = []
+        def session(*, publisher, shared=False):
+            launches.append(shared)
+            return nullcontext(self.ctx)
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            self.assertIs(ctx, self.ctx)
+            page.wait_for_timeout(400)
+            return save_pdf(make_pdf(), folder, "example", metrics=metrics)
+        with patch("nature_downloader.multi.process_article") as check, \
+             patch("nature_downloader.batch.process_article", deliver):
+            code, report = self.run_job(urls, session=session)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(launches, [True])
+        self.assertEqual([a.args[1] for a in check.call_args_list], [urls[-1]])
+        self.assertEqual([r["gate"] for r in report["results"][:3]], ["public"] * 3)
+        self.assertFalse(report.get("queued_profiles"))
+        self.assertEqual(report["peak_downloads"], 4)
+        self.assertEqual(report["concurrency"]["active"], 0)
+        self.assertEqual(report["concurrency"]["timeline"][-1][1], 0)
+        task = json.loads((self.out / "task.json").read_text("utf8"))
+        self.assertEqual(report["concurrency"], task["concurrency"])
+
+    def test_dynamic_slot_while_three_publishers_still_running(self):
+        urls = [fixtures.SPR, fixtures.IOP] + [
+            fixtures.APS.replace("052319", str(100000+i)) for i in range(7)]
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            page.wait_for_timeout(1400 if url in urls[:2] else 200)
+            return save_pdf(make_pdf(), folder, str(urls.index(url)), metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, report = self.run_job(urls, 4)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(len(f) == 4 and "APS · 2" in f for f in self.live))
+        self.assertEqual(report["peak_downloads"], 4)
+        self.assertGreater(report["concurrency"]["seconds_by_workers"]["4"], 0)
+        self.assertEqual(report["downloaded"], len(urls))
 
     def test_tail_workers_share_limit_and_order(self):
         from collections import Counter
@@ -294,6 +367,10 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(code, 0, report)
         self.assertEqual(report["queued_profiles"], ["RFC Editor"])
         self.assertEqual(opened, ["RFC Editor"])
+        stats = report["concurrency"]
+        self.assertEqual(stats["waiting_profiles"], [])
+        self.assertIn("RFC Editor", stats["profile_wait_seconds"])
+        self.assertTrue(any("RFC Editor" in frame for frame in self.live))
         self.assertEqual(downloaded, urls)
         self.assertEqual(report["downloaded"], 2)
 

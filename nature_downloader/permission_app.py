@@ -480,7 +480,7 @@ class Window(QWidget):
             elif t.get("unattended"):
                 stage, hint = "无人值守下载", "可以离开电脑"
                 if t.get("downloads"):
-                    pub = f"{len(t['downloads'])} 个平台下载中"
+                    pub = f"{len(t['downloads'])} 路下载中"
             else:
                 stage, hint = "下载中", "可能需要补充认证"
             if t["sent"]:

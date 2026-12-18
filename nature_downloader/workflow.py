@@ -38,6 +38,7 @@ from .springer import SpringerAdapter
 from .timing import measure
 from .tabs import close_task_tabs, WorkTabs
 from .parallel_auth import current_lane
+from .archive_io import archive_request
 from .ustc import DEDICATED_LOGIN_URLS, LOGIN_URLS, SHARED_PUBLISHERS
 from .wiley import WileyAdapter
 from .article_routes import EXTENDED_PUBLISHERS, article_doi as read_article_doi
@@ -122,9 +123,9 @@ def process_article(
             # Prefer a licensed version of record when independently archived.
             with measure(metrics, "archive_lookup_seconds"):
                 # Revalidate the archive record on delivery, but avoid repeating the
-                # external DOI search within the same dedicated browser session.
+                # external DOI search within the same browser session.
                 archives = vars(context).setdefault("_degruyter_archives", {})
-                entry = archives.get(doi) or open_entry(doi)
+                entry = archives.get(doi) or archive_request(page, open_entry, doi)
                 if entry:
                     archives[doi] = entry
             if entry:
@@ -267,7 +268,7 @@ def process_article(
                 from .pmc import open_entry
                 asset = trusted_pdf.legacy_archive("https://doi.org/" + article_doi)
                 if not asset:
-                    entry = open_entry(article_doi)
+                    entry = archive_request(page, open_entry, article_doi)
                     if not entry:
                         raise
                     asset = entry[1]

@@ -16,6 +16,7 @@ from .article_routes import BATCH_PUBLISHERS, input_doi
 from .auth import AuthenticationRequired
 from .auth_list import AuthList
 from .batch import execute_batch
+from .concurrency import DownloadMeter
 from .network import GatewayError, PDFNetworkError, network_error
 from .batch_policy import BatchSizeExceeded, check_batch_size
 from .batch_resume import reusable_items, retry_deadline, publication_info
@@ -25,7 +26,7 @@ from .report_io import write_report
 from .permissions import Permissions, PUBLIC, profile_for
 from .parallel_auth import current_lane, run_parallel
 from .resolver import DGB, LEGACY_AAS_DOI, DOI_HOSTS, TaskError, browser_publisher, resolve_input
-from .ustc import DEDICATED_LOGIN_URLS, EXTENDED_SHARED, SHARED_BROWSER, SHARED_PUBLISHERS
+from .ustc import DEDICATED_LOGIN_URLS, EXTENDED_SHARED, SHARED_BROWSER, SHARED_DELIVERY, SHARED_PUBLISHERS
 from .workflow import process_article
 
 log = logging.getLogger(__name__)
@@ -326,6 +327,12 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
 
     def on_article(index, status):
         row = selected[index - 1]
+        meter = getattr(dashboard, "meter", None)
+        if meter:
+            meter.article(publisher, row["index"], status)
+            if notify is None:
+                dashboard.report["downloads"] = {publisher: row["index"]} if status is None else {}
+                meter.publish(dashboard.report)
         if notify is not None:
             notify(row["index"], status)
         elif status is None:
@@ -464,6 +471,7 @@ def _parallel_delivery(groups, sessions, dashboard, root, last, interval, worker
                 report.pop("current_index",None)
             save()
         elif idx == "queued_profile":
+            dashboard.meter.queued(pub)
             report.setdefault("queued_profiles", []).append(pub)
             log.info("等待浏览器席位｜%s 将在并行下载结束后自动接续。", pub)
         elif idx == "finished":
@@ -531,6 +539,11 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
     report["auth_mode"] = "reauth" if reauthenticate else "check" if timeout is None else "smart"
 
     def save():
+        if getattr(dashboard, "meter", None):
+            final = report["status"] != "running"
+            dashboard.meter.publish(report, final=final)
+            if final:
+                report.pop("downloads", None)
         report.update(total=len(rows), downloaded=sum(r["status"] == "ok" for r in rows),
                       withdrawn=[r["index"] for r in rows if r.get("code") == "arxiv_withdrawn"],
                       historical=[r["index"] for r in rows if r.get("version") == "arxiv_history" and r["status"] == "ok"],
@@ -599,13 +612,18 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                     profile = profile_for(pub, sessions.shared)
                     for row in group:
                         row["profile"] = profile
-                    known = center.observation(pub, profile)
-                    if known["deadline"] > datetime.now(timezone.utc).timestamp():
+                    deadline = center.observation(pub, profile)["deadline"]
+                    if pub in SHARED_DELIVERY:
+                        # A server deadline survives the change of default browser.
+                        # Never copy the other profile's identity or access evidence.
+                        other = "individual" if profile == "shared" else "shared"
+                        deadline = max(deadline, center.observation(pub, other)["deadline"])
+                    if deadline > datetime.now(timezone.utc).timestamp():
                         for row in group:
                             if row["status"] == "pending":
                                 row.update(status="error", code="rate_limited",
                                            retry_not_before_utc=datetime.fromtimestamp(
-                                               known["deadline"], timezone.utc).isoformat())
+                                               deadline, timezone.utc).isoformat())
                     elif not force and not reauthenticate and pub in PUBLIC:
                         _admit(group, "public")
                         log.info("平台放行｜%s · 公开平台", pub)
@@ -777,6 +795,9 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                     log.info("补充认证｜交付 PDF 时允许人工等待。")
                 else:
                     log.info("可离开｜开始无人值守下载，新增认证请求将在结束时统一列出。")
+                if any(r["status"] == "ready" for r in rows):
+                    limit = max(1, min(14, download_workers)) if planned and not finish_auth else 1
+                    dashboard.meter = DownloadMeter(limit)
                 if planned and not finish_auth:
                     _parallel_delivery(groups,sessions,dashboard,root,last,interval,download_workers,save,tail_parallel,ieee_tail_pages)
                 # Only ready rows remain eligible, including profiles queued
@@ -787,6 +808,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                     if not ready:
                         continue
                     _check_cancel(root)
+                    dashboard.meter.resume(pub)
                     progress("downloading", ready[0])
                     try:
                         ctx = sessions.get(pub)

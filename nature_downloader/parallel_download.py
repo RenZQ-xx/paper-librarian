@@ -52,6 +52,13 @@ class TailQueue:
             finally:
                 self.inflight -= 1
 
+    def remaining_seconds(self):
+        # Rank by work left per existing page, using only completed deliveries.
+        successes = [r["elapsed_seconds"] for r in self.report["results"]
+                     if r["status"] == "ok" and not r.get("reused_existing_pdf") and r.get("elapsed_seconds")]
+        mean = sum(successes) / len(successes) if successes else 1
+        return len(self.items) * mean / (1 + self.busy)
+
     def launch(self, loop, ieee_tail_pages):
         limit = ieee_tail_pages if self.publisher == "IEEE Xplore" else 2
         if self.report.get("serial_only") or self.started >= limit - 1 or self.stopped or not self.items or not self.report["new_downloads"]:
@@ -193,11 +200,11 @@ def schedule(publishers, shared, context, limit, deliver, update, check_cancel, 
                         else:
                             pool.submit(worker, pub, None)
                         active[pub] = key
-                    # Never displace a waiting publisher. Once the queue is empty,
-                    # only the last two platforms can borrow idle capacity.
-                    if not pending and len(active) <= 2 and not stopped.is_set():
+                    # Reserve a slot for each pending publisher first. Reconsider
+                    # eligible queues every tick, including before the final pair.
+                    if not pending and not stopped.is_set():
                         spare = limit - len(active) - sum(q.busy for q in tails.values())
-                        for q in sorted(tails.values(), key=lambda q: -len(q.items)):
+                        for q in sorted(tails.values(), key=lambda q: -q.remaining_seconds()):
                             if spare > 0 and q.launch(loop, ieee_tail_pages):
                                 spare -= 1
                     if active:

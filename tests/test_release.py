@@ -59,7 +59,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(all(center.sample(p) for p in SHARED_PUBLISHERS))
 
     def test_all_platforms_resolve_to_correct_profile(self):
-        self.assertEqual(len(SHARED_BROWSER), 18)
+        self.assertEqual(len(SHARED_BROWSER), 22)
         self.assertTrue(SHARED_PUBLISHERS.isdisjoint(BROWSER_ONLY))
         base = self.tmp / "profiles"
         from cloakbrowser import license
@@ -70,7 +70,7 @@ class ReleaseTests(unittest.TestCase):
             for pub in sorted(SHARED_BROWSER):
                 with browser._cloak_browser_session(pub, shared=True):
                     self.assertEqual(launch.call_args.args[0], base / "ustc_profile")
-            self.assertEqual(launch.call_count, 18)
+            self.assertEqual(launch.call_count, len(SHARED_BROWSER))
         with ExitStack() as stack:
             self.assertFalse(Sessions(stack, True).shared)
             self.assertEqual(Sessions(stack, False).shared, SHARED_BROWSER)
