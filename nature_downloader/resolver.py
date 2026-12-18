@@ -54,6 +54,23 @@ WILEY_ARTICLE_PATH = re.compile(
     re.IGNORECASE,
 )
 WILEY_BOOK_PATH = re.compile(r"/(?:doi/)?book/(10\.1002/\d{13})/?", re.I)
+DGB = "De Gruyter Brill"
+# 10.2478 is shared with Sciendo. Keep its QIC and unrelated routes separate.
+DGB_DOI = re.compile(r"10\.(?:1515/[a-z][a-z0-9._-]{0,55}(?:-\d{4}-\d{2,8}|\.\d{4}(?:\.\d+){1,4})"
+                     r"|2478/bf\d{8})", re.I | re.ASCII)
+DGB_HOSTS = {prefix + host + port for prefix in ("", "www.")
+             for host in ("degruyterbrill.com", "degruyter.com") for port in ("", ":443")}
+
+
+def degruyter_doi(url: str, *, pdf=False) -> str | None:
+    path = unquote(publisher_path(url, DGB_HOSTS) or "")
+    route = r"/document/doi/(.+)/pdf" if pdf else r"/(?:document/)?doi/(.+?)(?:/html|/pdf)?/?"
+    match = re.fullmatch(route, path)
+    if match and DGB_DOI.fullmatch(match[1]):
+        return match[1].casefold()
+    return None
+
+
 MDPI = "MDPI"
 MDPI_HOSTS = {"www.mdpi.com", "mdpi.com"}
 # Journal codes vary. Older registrations also include an ISSN or a volume path.
@@ -84,6 +101,7 @@ PT_FEATURES = {
 }
 ADDITIONAL_PROFILES = {
     trusted_pdf.PUBLISHER: "trusted_pdf_profile",
+    DGB: "degruyter_profile",
     MDPI: "mdpi_profile",
     ROYAL: "royalsociety_profile",
     NAIST: "naist_profile",
@@ -93,6 +111,7 @@ ADDITIONAL_PROFILES = {
 }
 RINTON_KEY = r"qic[1-9]\d*\.\d+(?:-\d+){1,2}"
 NEW_DOIS = {
+    DGB: DGB_DOI,
     MDPI: MDPI_DOI,
     ROYAL: re.compile(r"10\.1098/(?:rspa|rspb|rsta|rstb|rspl|rstl|rsnr|rsif|rsfs|rsos|rsob|rsbm|rsbl|rscl|notrs|biogr)\.(?:\d{4}\.)?\d{3,8}", re.I),
     RINTON: re.compile(rf"10\.26421/{RINTON_KEY}", re.I),
@@ -116,6 +135,8 @@ ADDITIONAL_PAGES = {
 
 def additional_page(url: str) -> tuple[str, str] | None:
     parts = urlsplit(url)
+    if doi := degruyter_doi(url):
+        return DGB, doi
     if parts.scheme == "https" and parts.netloc.lower() == "royalsocietypublishing.org":
         # The migrated Silverchair path carries a record id, not a DOI.
         match = re.fullmatch(r"/([a-z]{2,10})/article/\d+/[\w.-]+/[\w.-]+/(\d+)(?:/[^/]+)?/?", parts.path, re.I)
@@ -152,7 +173,7 @@ def legacy_article_doi(url: str) -> str | None:
     if parts.netloc.lower() not in DOI_HOSTS:
         return None
     doi = unquote(parts.path).strip("/").casefold()
-    if (MDPI_DOI.fullmatch(doi) or NEW_DOIS[ROYAL].fullmatch(doi) or doi in PT_FEATURES or BELL_LABS_DOI.fullmatch(doi) or IOP_ARCHIVE_DOI.fullmatch(doi)
+    if (DGB_DOI.fullmatch(doi) or MDPI_DOI.fullmatch(doi) or NEW_DOIS[ROYAL].fullmatch(doi) or doi in PT_FEATURES or BELL_LABS_DOI.fullmatch(doi) or IOP_ARCHIVE_DOI.fullmatch(doi)
             or SPRINGER_LEGACY_ARTICLE.fullmatch(doi) or doi.startswith(("10.1116/", "10.1109/"))
             or re.fullmatch(r"10\.1016/[0-9]{4}-[0-9x]{4}\([0-9]{2}\)[0-9]{5}-[0-9x]", doi)):
         return doi
@@ -173,6 +194,9 @@ def official_landing(url: str) -> str:
     if SPRINGER_LEGACY_ARTICLE.fullmatch(doi):
         suffix = suffix.upper() if suffix.startswith(("bf", "pl")) else suffix
         return f"https://link.springer.com/article/10.1007/{suffix}"
+    if DGB_DOI.fullmatch(doi):
+        key = doi.upper() if doi.startswith("10.2478/") else doi
+        return f"https://www.degruyterbrill.com/document/doi/{key}/html"
     if NEW_DOIS[RINTON].fullmatch(doi):
         return f"https://www.rintonpress.com/journals/doi/{suffix.upper()}.html"
     if NEW_DOIS[LMU].fullmatch(doi):
@@ -587,6 +611,8 @@ def resolve_input(value: str) -> str:
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"}:
             raise ValueError
+        if doi := degruyter_doi(urlunsplit(("https", parts.netloc, parts.path, "", ""))):
+            return "https://doi.org/" + doi
         if landing := mdpi_page(urlunsplit(("https", parts.netloc, parts.path, "", ""))):
             return landing
         if document := trusted_pdf.lookup(value):
@@ -600,6 +626,8 @@ def resolve_input(value: str) -> str:
             doi = unquote(parts.path).removeprefix("/").rstrip("/")
             if host in SPRINGER_HOSTS:
                 doi = doi.removeprefix("article/")
+            if host in DOI_HOSTS and DGB_DOI.fullmatch(doi):
+                return "https://doi.org/" + doi.casefold()
             alias = SPRINGER_DOI_ALIASES.get(doi.casefold())
             if alias:
                 return "https://doi.org/" + alias

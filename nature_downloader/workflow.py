@@ -13,13 +13,14 @@ from .gated_archives import NaistAdapter, PhysicsTodayAdapter
 from .aip import AIPAdapter
 from .arxiv import ArxivAdapter
 from . import royal
-from .resolver import ROYAL, MDPI, mdpi_page
+from .resolver import ROYAL, MDPI, mdpi_page, DGB, degruyter_doi
 from .aps import APSAdapter
 from .auth import AuthenticationRequired, wait_for_access
 from .browser import visit
 from .downloader import download_pdf
 from .ieee import IEEEAdapter, ieee_institution_login_url
 from .iopscience import IOPscienceAdapter, iop_institution_login_url
+from .degruyter import DeGruyterAdapter
 from .mdpi import MDPIAdapter
 from .nature import NatureAdapter
 from .optica import OpticaAdapter
@@ -49,6 +50,7 @@ ADAPTERS = {
     PHYSICS_TODAY: PhysicsTodayAdapter(),
     **{name: ArchiveAdapter() for name in (LMU, RFC, RINTON, UVA)},
     **{name: JournalDOIAdapter() for name in (TF, WS)},
+    DGB: DeGruyterAdapter(),
     "MDPI": MDPIAdapter(),
     "Nature": NatureAdapter(),
     "Springer Nature Link": SpringerAdapter(),
@@ -110,6 +112,25 @@ def process_article(
             result = trusted_pdf.deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready)
             keep = bool(result and not owns_page and getattr(page, "_paper_continue", False) is True)
             return result
+        if publisher == DGB and not reauthenticate:
+            from .pmc import open_entry
+            doi = legacy_article_doi(url) or degruyter_doi(url)
+            if not doi or (expected_doi and expected_doi.casefold() != doi):
+                raise TaskError("De Gruyter Brill 请求 DOI 与任务不一致。")
+            expected_doi = doi
+            # Prefer a licensed version of record when independently archived.
+            with measure(metrics, "archive_lookup_seconds"):
+                # Revalidate the archive record on delivery, but avoid repeating the
+                # external DOI search within the same dedicated browser session.
+                archives = vars(context).setdefault("_degruyter_archives", {})
+                entry = archives.get(doi) or open_entry(doi)
+                if entry:
+                    archives[doi] = entry
+            if entry:
+                log.info("档案｜De Gruyter Brill 已找到 PubMed Central 开放正式版。")
+                result = trusted_pdf.deliver(page, entry[1], output_dir, doi, metrics, check_only, on_ready)
+                keep = bool(result and not owns_page and getattr(page, "_paper_continue", False) is True)
+                return result
         if publisher == ROYAL and not reauthenticate:
             doi = royal.requested_doi(url)
             if doi and expected_doi and doi != expected_doi.casefold():
@@ -142,6 +163,9 @@ def process_article(
         log.info("解析｜打开论文或跟随 DOI 重定向。")
         with measure(metrics, "navigation_seconds"):
             visit(page, url, verification_timeout=auth_timeout)
+        if publisher == DGB:
+            if expected_doi != degruyter_doi(page.url):
+                raise TaskError("De Gruyter Brill 文章路径与请求不一致。")
         if publisher == MDPI:
             requested, landed = mdpi_page(url), mdpi_page(page.url)
             if not landed or (requested and requested != landed):

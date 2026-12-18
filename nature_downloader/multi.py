@@ -24,7 +24,7 @@ from .optica_routes import public_url as optica_url
 from .report_io import write_report
 from .permissions import Permissions, PUBLIC, profile_for
 from .parallel_auth import current_lane, run_parallel
-from .resolver import LEGACY_AAS_DOI, DOI_HOSTS, TaskError, browser_publisher, resolve_input
+from .resolver import DGB, LEGACY_AAS_DOI, DOI_HOSTS, TaskError, browser_publisher, resolve_input
 from .ustc import DEDICATED_LOGIN_URLS, EXTENDED_SHARED, SHARED_BROWSER, SHARED_PUBLISHERS
 from .workflow import process_article
 
@@ -569,7 +569,8 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                     elif not force and not reauthenticate and pub in PUBLIC:
                         _admit(group, "public")
                         log.info("平台放行｜%s · 公开平台", pub)
-                    elif not force and not reauthenticate:
+                    # De Gruyter can require a fresh browser challenge even for open articles.
+                    elif not force and not reauthenticate and pub != DGB:
                         opened = center.known_open(pub)
                         for row in group:
                             if row["status"] == "pending" and row["url"] in opened:
@@ -582,7 +583,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                 candidates = center.representatives(group) if center else group
                 if center and not force and not reauthenticate and any(r["status"] == "pending" for r in group):
                     fixed = center.fixed_sample(pub)
-                    if fixed:
+                    if fixed and pub != DGB:
                         match = next((r for r in group if r["url"] == fixed["url"]), None)
                         if match and match["status"] == "pending":
                             candidates.remove(match)
@@ -649,7 +650,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                         if center:
                             center.remember(item)
                             # Only live, non-open evidence admits other pending articles.
-                            if item.get("access_kind") == "available":
+                            if item.get("access_kind") == "available" and pub != DGB:
                                 _admit(group, "sample" if external else "platform")
                             elif item.get("access_kind") == "open":
                                 log.info("仅本篇开放｜%s 不作为平台订阅凭据。", pub)
@@ -668,6 +669,11 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                                    [r for r in group if r["status"] == "pending"], item)
                             save()
                             break
+                        if (pub == DGB and isinstance(exc, AuthenticationRequired)
+                                and not item.get("skipped")):
+                            # A subscription prompt does not restrict the other open articles.
+                            save()
+                            continue
                         if item["code"] in {"accepted_no_pdf", "arxiv_withdrawn"}:
                             # An accepted paper does not indicate loss of platform access.
                             save()

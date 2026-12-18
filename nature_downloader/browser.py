@@ -17,7 +17,7 @@ from playwright.sync_api import Error, Page, Response, TimeoutError, sync_playwr
 
 from .paths import PROFILES, SHARED_PROFILE
 from .resolver import (
-    ADDITIONAL_PROFILES, PHYSICS_TODAY, official_landing,
+    ADDITIONAL_PROFILES, DGB, PHYSICS_TODAY, official_landing,
     APS_REDIRECT_PATH, IEEE_HOSTS,
     Article,
     TaskError,
@@ -324,6 +324,8 @@ def wait_for_browser_verification(
             return
         response_received = None
         if matches_url(response.url) and not 300 <= response.status < 400:
+            if publisher == DGB and response.status in {202, 405}:
+                return
             challenge = response.headers.get("cf-mitigated") == "challenge"
             if not challenge or response.status in {401, 429, 451}:
                 response_received = response
@@ -611,6 +613,23 @@ def visit(page: Page, url: str, *, verification_timeout: float | None = None) ->
             and is_oxford_access_protection(response.url)
         ):
             raise AccessStopped("Oxford Academic 将论文请求重定向到站点访问防护页，已停止。")
+        if publisher == DGB and response.status in {202, 405} and (
+            response.status == 202 or response.headers.get("x-amzn-waf-action") == "captcha"
+            or any(word in page.title().casefold() for word in ("人类", "human", "captcha"))
+        ):
+            # A challenge can reload the same URL. A matching URL alone is not success.
+            if response.status == 202 and page.locator('meta[name="citation_doi"]').count():
+                return
+            if verification_timeout is None:
+                if response.status == 202:
+                    try:
+                        page.locator('meta[name="citation_doi"]').first.wait_for(state="attached", timeout=8000)
+                        return
+                    except TimeoutError:
+                        pass
+                raise BrowserVerificationRequired("De Gruyter Brill 要求手动完成网站验证。")
+            wait_for_browser_verification(page, identify_article(url), verification_timeout)
+            return
         if publisher == "Optica Publishing Group" and (
             (response.status == 200 and _is_optica_verification(response.url))
             or (response.status in {200, 403, 503} and response.headers.get("cf-mitigated") == "challenge")

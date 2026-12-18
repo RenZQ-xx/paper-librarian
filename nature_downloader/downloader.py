@@ -15,6 +15,7 @@ from .collections_pdf import read_collection_pdf
 from .resolver import ADDITIONAL_PROFILES, NAIST, PHYSICS_TODAY, ROYAL
 from .gated_archives import read_gated_pdf
 from .browser import NAVIGATION_MS, check_status
+from .degruyter import read_pdf as read_degruyter_pdf
 from .mdpi import read_pdf as read_mdpi_pdf
 from .ieee import read_ieee_pdf
 from .network import PDFNetworkError, PDF_TIMEOUTS, network_error
@@ -35,6 +36,7 @@ from .aps import read_aps_pdf
 log = logging.getLogger(__name__)
 READER_DOWNLOADERS = {
     **{name: read_collection_pdf for name in ADDITIONAL_PROFILES},
+    "De Gruyter Brill": read_degruyter_pdf,
     "MDPI": read_mdpi_pdf,
     NAIST: read_gated_pdf,
     PHYSICS_TODAY: read_gated_pdf,

@@ -282,6 +282,16 @@ class MixedTest(unittest.TestCase):
         self.assertEqual(self.events,[])
         self.assertEqual(self.summary["downloaded"],22)
 
+    def test_degruyter_subscription_does_not_block_later_open_article(self):
+        from nature_downloader.permissions import Permissions
+        self.fake_browser()
+        restricted = "https://doi.org/10.1515/ling-2015-0036"
+        self.errors["check", restricted] = AuthenticationRequired("subscription")
+        self.run_list(restricted, "https://doi.org/10.2478/bf02475911", planned=True,
+                      platform_auth=True, center=Permissions(self.root / "store"))
+        self.assertEqual(self.summary["deferred"], [1])
+        self.assertEqual(self.summary["downloaded"], 1)
+
     def test_stop_affects_only_the_current_platform(self):
         self.fake_browser()
         from nature_downloader.permissions import Permissions

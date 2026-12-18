@@ -71,7 +71,7 @@ def run_agent(url: str, output_dir: Path, auth_timeout: float | None) -> int:
         manual_resume = console.confirmed if console is not None else lambda: False
         try:
             with browser_session(publisher=publisher) as context:
-                if publisher in {ROYAL, "arXiv", "MDPI", trusted_pdf.PUBLISHER}:
+                if publisher in {ROYAL, "arXiv", "De Gruyter Brill", "MDPI", trusted_pdf.PUBLISHER}:
                     path = process_article(context, url, output_dir, manual_resume, auth_timeout,
                                            metrics=metrics, expected_doi=input_doi(url))
                 elif publisher in ADDITIONAL_PROFILES or publisher in {"中国光学期刊网", "Quantum Information & Computation", "ACM Digital Library", "Springer Nature Link"}:
