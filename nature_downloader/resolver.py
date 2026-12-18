@@ -139,7 +139,7 @@ def additional_page(url: str) -> tuple[str, str] | None:
         return DGB, doi
     if parts.scheme == "https" and parts.netloc.lower() == "royalsocietypublishing.org":
         # The migrated Silverchair path carries a record id, not a DOI.
-        match = re.fullmatch(r"/([a-z]{2,10})/article/\d+/[\w.-]+/[\w.-]+/(\d+)(?:/[^/]+)?/?", parts.path, re.I)
+        match = re.fullmatch(r"/([a-z]{2,10})/article(?:-abstract)?/\d+/[\w.-]+/[\w.-]+/(\d+)(?:/[^/]+)?/?", parts.path, re.I)
         if match:
             return ROYAL, f"{match[1].lower()}-{match[2]}"
     rule = ADDITIONAL_PAGES.get(parts.netloc.casefold())

@@ -8,7 +8,7 @@ from io import BytesIO
 from time import perf_counter
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from playwright.sync_api import Error, Locator
+from playwright.sync_api import Error, Locator, TimeoutError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
@@ -55,6 +55,25 @@ def verify_pdf(data, doi, title):
         raise TaskError("Royal Society PDF 首页 DOI 或标题不符，未保存。")
 
 
+def _dismiss_cookie_banner(page):
+    # Only the publisher's cookie banner. Never touch sign-in or consent forms.
+    if urlsplit(page.url).netloc != "royalsocietypublishing.org":
+        return
+    notice = page.get_by_text(re.compile(r"Your choice regarding cookies on this site", re.I)).first
+    if not notice.is_visible():
+        return
+    reject = page.get_by_role("button", name="Reject all cookies", exact=True).or_(
+        page.get_by_role("link", name="Reject all cookies", exact=True)).filter(visible=True)
+    if reject.count() != 1:
+        return
+    try:
+        reject.click(timeout=2500)
+        notice.wait_for(state="hidden", timeout=2000)
+        log.info("Royal Society｜已拒绝可选 Cookie。")
+    except TimeoutError:
+        log.info("Royal Society｜Cookie 提示未确认关闭，继续检查本篇权限。")
+
+
 class RoyalAdapter:
     login_instructions = "请在 Royal Society 论文页完成机构登录并返回原文。"
 
@@ -62,6 +81,7 @@ class RoyalAdapter:
         doi = page_doi(page)
         if requested_doi(article.url) not in (None, doi):
             raise TaskError("Royal Society 入口与页面 DOI 不符。")
+        _dismiss_cookie_banner(page)
         metadata = page.locator('meta[name="citation_pdf_url"]').evaluate_all("els=>els.map(e=>e.content)")
         for a in page.locator('a[href*="/article-pdf/"],a[href*="/doi/pdf/"]').filter(visible=True).all():
             url = urljoin(page.url, a.get_attribute("href") or "")
@@ -70,7 +90,7 @@ class RoyalAdapter:
                     and (parts.path.lower() == "/doi/pdf/" + doi or
                          (parts.path.endswith(".pdf") and url in metadata))):
                 return Evidence("", False, False, False, None, a)
-        if page.get_by_text(re.compile(r"sign in via your institution|institutional login|access through your institution|purchase this article", re.I)).filter(visible=True).count():
+        if page.get_by_text(re.compile(r"sign in via your institution|institutional login|access through your institution|purchase this article|^get access$", re.I)).filter(visible=True).count():
             return Evidence("no", False, True, True, None, None)
         return Evidence("", False, False, False, None, None)
 

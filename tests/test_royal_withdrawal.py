@@ -129,6 +129,25 @@ class PublicationTests(unittest.TestCase):
             self.process(ARC)
         self.assertEqual(caught.exception.code, "download_failed")
 
+    def test_royal_abstract_after_verification_rejects_only_optional_cookies(self):
+        from nature_downloader.resolver import identify_article
+        article = RS + "/rspa/article/461/2053/207-235/81674"
+        abstract = RS + "/rspa/article-abstract/461/2053/207/81674/Distillation-of-secret-key"
+        self.assertTrue(identify_article(article).matches(abstract))
+        self.assertFalse(identify_article(article).matches(abstract.replace("81674", "81675")))
+        self.pages[abstract] = """
+            <meta name="citation_doi" content="10.1098/rspa.2004.1372">
+            <div>Your choice regarding cookies on this site
+            <button onclick="this.parentElement.remove()">Reject all cookies</button></div>
+            <button>Get access</button>"""
+        with patch.object(royal, "find_copy", return_value=None), self.assertLogs(royal.log, "INFO") as logs:
+            with self.assertRaises(AuthenticationRequired):
+                self.process(abstract, expected_doi="10.1098/rspa.2004.1372")
+        self.assertTrue(any("Cookie" in line for line in logs.output))
+        self.assertFalse(list(self.root.glob("*.pdf")))
+        with self.assertRaisesRegex(TaskError, "DOI"):
+            self.process(abstract, expected_doi=DOI)
+
     def test_royal_access_and_identity(self):
         page = f'<meta name="citation_doi" content="{DOI}"><meta name="citation_title" content="Sample">'
         self.pages[ARTICLE] = page + "<a>Sign in via your institution</a>"
