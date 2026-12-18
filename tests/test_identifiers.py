@@ -133,7 +133,7 @@ class Completion(unittest.TestCase):
 
     @patch("nature_downloader.identifiers.urlopen")
     def test_query_only_title_from_references(self, query):
-        query.return_value = result(DOI)
+        query.side_effect = [result(DOI), result()]
         rows = self.rows(
             f'[1] A. Example and B. Other, “{TITLE},” Synth. Journal 2, 44 (2020).',
             f'[2] Example, A., Other, B. & Third, C. {TITLE}. Synthetic Journal 2, 44 (2020).',
@@ -144,8 +144,9 @@ class Completion(unittest.TestCase):
             online=True)
         self.assertEqual([r["status"] for r in rows], ["pending"] + ["duplicate"]*3 + ["held"]*2)
         self.assertEqual(rows[0]["url"], URL)
-        query.assert_called_once()
-        self.assertEqual(parse_qs(urlsplit(query.call_args.args[0].full_url).query)["query.title"], [TITLE])
+        title, untitled = [parse_qs(urlsplit(call.args[0].full_url).query) for call in query.call_args_list]
+        self.assertEqual(title["query.title"], [TITLE])
+        self.assertEqual(untitled["query.bibliographic"], ["Example Synthetic Journal 2020 2 44"])
 
     def test_group_headers_do_not_become_reference_links(self):
         self.src = self.base / "refs.txt"

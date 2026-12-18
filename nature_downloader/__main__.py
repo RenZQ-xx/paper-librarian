@@ -123,7 +123,7 @@ def main(*, agent: bool = False) -> int:
         parser.add_argument("--permissions", action="store_true", help="打开科大共享平台的桌面权限中心")
         parser.add_argument("--plan-only", action="store_true", help="仅生成任务计划，不打开浏览器")
         parser.add_argument("--lookup-titles", action=argparse.BooleanOptionalAction,
-                            help="新建跨平台任务默认向 Crossref 或 arXiv 查询缺入口的公开题名，未公开清单请用 --no-lookup-titles")
+                            help="默认联网查询公开题名或作者、刊名、年卷页，未公开清单请用 --no-lookup-titles")
         parser.add_argument("--lookup-index", action="store_true", help="向 Semantic Scholar 查询未匹配的公开论文 ID")
         parser.add_argument("--per-article", action="store_true", help="恢复逐篇预检，忽略平台放行记录")
         parser.add_argument("--refresh-auth", action="store_true", help="同时复核公开平台代表页")

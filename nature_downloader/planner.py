@@ -32,6 +32,8 @@ HEADERS = {
     "pdf": ("本地 pdf", "本地pdf", "pdf", "pdf_path", "pdf path", "本地文件"),
     "author": ("author", "authors", "作者", "第一作者"),
     "year": ("year", "年份", "出版年"),
+    "volume": ("volume", "卷", "卷号", "vol"),
+    "page": ("page", "pages", "first-page", "article-number", "页码", "起始页", "文章号"),
 }
 REASONS = {"missing": "没有 DOI 或论文入口", "unsupported": "平台或论文路径尚未接入",
            "ambiguous": "同一条出现多个 DOI，请拆分", "index": "索引页尚未匹配论文标识",
@@ -114,8 +116,22 @@ def _table(matrix):
         yield _columns(dict(zip(header, row))) if known else _line(" ".join(map(_field, row)))
 
 
+def _pdf_records(path, prefix=""):
+    from .reference_pdf import references
+    for number, page, text, dois in references(path):
+        record = _line(f"[{number}] {text}")
+        record.update(ref=prefix+str(number), reference_page=page, citation=record["title"])
+        if dois:
+            record["doi"] = " ".join(dois)
+            record["embedded"] = True
+        yield record
+
+
 def records(source):
     ext = source.suffix.lower()
+    if ext == ".pdf":
+        yield from _pdf_records(source)
+        return
     if ext == ".xlsx":
         from openpyxl import load_workbook
         book = load_workbook(source, read_only=True, data_only=True)
@@ -134,6 +150,18 @@ def records(source):
     text = text.strip()
     if ext == ".json" or re.match(r'(?:\[\s*[\{"\]]|\{\s*")', text):
         values = json.loads(text)
+        if isinstance(values, dict) and "reference_pdfs" in values:
+            base = source.parent.resolve()
+            names = values["reference_pdfs"]
+            if not isinstance(names, list):
+                raise TaskError("reference_pdfs 应为来源 PDF 相对路径列表。")
+            for index, name in enumerate(names, 1):
+                if (not isinstance(name, str) or name.startswith(("/", "\\")) or ":" in name
+                        or not name.lower().endswith(".pdf") or ".." in Path(name).parts or Path(name).is_reserved()
+                        or not (base/name).resolve().is_relative_to(base)):
+                    raise TaskError("来源 PDF 必须位于清单目录或子目录中。")
+                yield from _pdf_records(base/name, f"{index}-")
+            return
         if isinstance(values, dict):
             values = values.get("results", values.get("items", [values]))
         if not isinstance(values, list):
@@ -149,6 +177,7 @@ def records(source):
             if fields:
                 yield _columns(dict(doi=fields.get("DO"), url=fields.get("UR"), ref=fields.get("ID"),
                                     title=fields.get("TI") or fields.get("T1"), year=fields.get("PY"),
+                                    volume=fields.get("VL"), page=fields.get("SP"),
                                     author=next(iter(re.findall(r"(?m)^AU\s+-\s*(.+)$", block)), ""),
                                     journal=fields.get("JO") or fields.get("JF") or fields.get("T2")))
     elif ext == ".bib" or re.match(r"@\w+\s*[{(]", text):
@@ -335,33 +364,26 @@ def _assign(row, pub, url):
 
 def _complete(rows, inputs, directory, downloads, online):
     from .trusted_pdf import thesis_record
-    from .identifiers import (Evidence, TitleLookup, citation_fields, history_evidence, history_index, normalized,
-                              pdf_evidence, searchable)
+    from .identifiers import (Evidence, TitleLookup, bibliography_query, history_evidence, history_index,
+                              normalized, pdf_evidence, searchable)
 
     missing = [(row, rec) for row, rec in zip(rows, inputs)
                if row.get("code") in {"missing", "index", "lookup"}
                and not rec.get("doi") and not rec.get("arxiv")
                and (not rec.get("url") or row.get("code") != "missing")
-               and searchable(rec.get("title", ""))]
-    for row, rec in missing:
-        if not any(rec.get(k) for k in ("author", "year", "journal")):
-            fields = citation_fields(rec["title"])
-            if fields.get("title") and searchable(fields["title"]):
-                rec.update(fields)
-                row.update(title=fields["title"], journal=fields["journal"])
-            elif fields:
-                rec["unparsed_citation"] = True
+               and (searchable(rec.get("title", "")) or (not rec.get("title") and bibliography_query(rec)))]
     history = history_index(downloads, {normalized(r["title"]) for r, _ in missing})
     lookup = TitleLookup() if online else None
     versions = set()
     for row, rec in missing:
-        evidence = pdf_evidence(directory, rec)
-        if not evidence and (thesis := thesis_record(rec)):
+        has_title = bool(row["title"])
+        evidence = pdf_evidence(directory, rec) if has_title else None
+        if has_title and not evidence and (thesis := thesis_record(rec)):
             evidence = Evidence(thesis, "MIT DSpace")
-        if not evidence:
+        if has_title and not evidence:
             evidence = history_evidence(history[normalized(row["title"])], rec)
         if not evidence and lookup and not rec.get("unparsed_citation"):
-            evidence = lookup.search(rec)
+            evidence = lookup.search(rec, citation="" if has_title else bibliography_query(rec))
         if not evidence:
             continue
         row["identifier_source"] = evidence.source
@@ -412,6 +434,20 @@ def _complete(rows, inputs, directory, downloads, online):
                        match="自动补全 · arXiv 版本")
 
 
+def _reference_fields(record):
+    from .identifiers import citation_fields, searchable, volume_fields
+    title = record.get("title", "")
+    if not searchable(title) or any(record.get(k) for k in ("author", "year", "journal", "volume", "page")):
+        return
+    fields = citation_fields(title)
+    if fields.get("title") and searchable(fields["title"]):
+        record.update(fields, citation=title)
+    elif volume := volume_fields(title):
+        record.update(volume, title="", citation=title)
+    elif fields or record.get("reference_page"):
+        record["unparsed_citation"] = True
+
+
 def plan(source, *, catalog=None, progress=None, lookup=False, downloads=None, lookup_titles=False):
     from zipfile import BadZipFile
     from xml.etree.ElementTree import ParseError
@@ -428,18 +464,28 @@ def plan(source, *, catalog=None, progress=None, lookup=False, downloads=None, l
     for i, record in enumerate(inputs, 1):
         if progress:
             progress(i, len(inputs))
-        row = dict(index=i, ref=(record.get("ref") or str(i))[:64],
-                   title=record.get("title","")[:600], journal=record.get("journal","")[:200],
-                   status="held", route="held", publisher="入口待解决", url="")
-        rows.append(row)
+        corrected_entry = False
         for field in ("text", "url", "doi", "title"):
             if field == "title" and record.get("text"):
                 continue
             corrected = _corrected(record.get(field,""))
             if corrected:
-                record = dict(record, **{field:corrected})
-                row["match"] = "采用箭头后的 DOI"
+                record[field] = corrected
+                corrected_entry = True
         candidates, reason = _candidates(record)
+        if not candidates or record.get("reference_page"):
+            _reference_fields(record)
+        row = dict(index=i, ref=(record.get("ref") or str(i))[:64],
+                   title=record.get("title","")[:600], journal=record.get("journal","")[:200],
+                   status="held", route="held", publisher="入口待解决", url="")
+        for key in ("reference_page", "citation", "volume", "page", "author", "year"):
+            if record.get(key):
+                row[key] = record[key][:600] if isinstance(record[key], str) else record[key]
+        if record.get("embedded"):
+            row["identifier_source"] = "PDF · 参考文献内嵌 DOI"
+        rows.append(row)
+        if corrected_entry:
+            row["match"] = "采用箭头后的 DOI"
         for value in candidates:
             try:
                 public = _public(value) if value.lower().startswith("http") else value
@@ -470,6 +516,8 @@ def plan(source, *, catalog=None, progress=None, lookup=False, downloads=None, l
         else:
             row["code"] = reason
             if reason == "ambiguous":
+                if record.get("embedded"):
+                    row["identifier_reason"] = "同一条引文包含多个 DOI，请核对"
                 body = " ".join(record.get(k,"") for k in ("doi","url","text","title"))
                 row["url"] = " · ".join(dict.fromkeys(_trim(d.split("?")[0]) for d in DOI.findall(body)))[:600]
     _complete(rows, inputs, source.parent, downloads, lookup_titles)

@@ -94,14 +94,16 @@ def write_csv(path, data):
             writer = csv.writer(out)
             writer.writerow(("清单序号","原编号","题名","期刊","平台","入口类别","子批次","状态",
                              "说明","版本","论文链接","原始索引","文件路径","作者版入口","正式版来源","可查历史版",
-                             "补全来源","候选入口","补全前入口"))
+                             "补全来源","候选入口","补全前入口","来源 PDF 页码","引文","第一作者","年份","卷号","起始页"))
             for row in data["results"]:
                 writer.writerow(map(safe, (row["index"], row["ref"], row["title"], row["journal"],
                     row["publisher"], ROUTES[row["route"]], row.get("part",""),
                     status_label(row, row["status"]), explanation(row),
                     version_label(row), row["url"], row.get("index_url",""), row.get("path",""),
                     row.get("fallback_url",""),row.get("source_url",""),row.get("history_url",""),
-                    row.get("identifier_source",""),row.get("candidate_url",""),row.get("original_url",""))))
+                    row.get("identifier_source",""),row.get("candidate_url",""),row.get("original_url",""),
+                    row.get("reference_page",""),row.get("citation",""),row.get("author",""),
+                    row.get("year",""),row.get("volume",""),row.get("page",""))))
         tmp.replace(path)
     except OSError:
         logging.getLogger(__name__).warning("无法更新 %s，完整记录请查看任务 JSON。", path)

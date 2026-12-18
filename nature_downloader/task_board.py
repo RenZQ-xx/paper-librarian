@@ -91,7 +91,7 @@ class ImportDialog(QDialog):
         box.addWidget(label("缺少入口时自动核对本地 PDF 和下载记录。确认计划后再认证和下载。"))
         tools = QHBoxLayout()
         tools.addWidget(action("选择文件", self.browse))
-        self.file_label = label("TXT、Markdown、CSV、TSV、Excel、JSON、RIS、BibTeX")
+        self.file_label = label("PDF 文末引文、TXT、Markdown、CSV、TSV、Excel、JSON、RIS、BibTeX")
         tools.addWidget(self.file_label, 1)
         box.addLayout(tools)
         self.paste = QPlainTextEdit()
@@ -100,9 +100,9 @@ class ImportDialog(QDialog):
         self.lookup = QCheckBox("联网查询未匹配的 Semantic Scholar 论文 ID")
         self.lookup.setToolTip("仅向 Semantic Scholar 发送公开论文 ID。关闭时只匹配本地历史记录。")
         box.addWidget(self.lookup)
-        self.lookup_titles = QCheckBox("联网匹配公开题名（Crossref / arXiv），含未公开内容时请取消勾选")
+        self.lookup_titles = QCheckBox("联网匹配公开题名或作者、刊名、年卷页，含未公开内容时请取消勾选")
         self.lookup_titles.setChecked(True)
-        self.lookup_titles.setToolTip("明确标为 arXiv 的题名发给 arXiv，其他题名发给 Crossref。请勿用于含未公开内容的清单。")
+        self.lookup_titles.setToolTip("arXiv 题名发给 arXiv。其他题名或无题名引文的作者姓氏、刊名、年份、卷号和起始页发给 Crossref。")
         box.addWidget(self.lookup_titles)
         bottom = QHBoxLayout()
         bottom.addWidget(action("清空", self.reset))
@@ -126,7 +126,7 @@ class ImportDialog(QDialog):
 
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择文献清单", "",
-            "文献清单 (*.txt *.md *.csv *.tsv *.xlsx *.json *.ris *.bib)")
+            "文献清单或参考文献来源 (*.pdf *.txt *.md *.csv *.tsv *.xlsx *.json *.ris *.bib)")
         if path:
             self.source = Path(path)
             self.file_label.setText(self.source.name)
@@ -518,12 +518,12 @@ class TaskBoard(QWidget):
                          if (not self.platform or r["publisher"] == self.platform)
                          and (not status or self.state(r) == status)
                          and (not query or any(query in str(r.get(k,"")).casefold()
-                             for k in ("publisher","title","ref","journal","url","index","index_url","candidate_url","identifier_source")))]
+                             for k in ("publisher","title","citation","author","ref","journal","url","index","index_url","candidate_url","identifier_source")))]
         w = self.articles
         w.setUpdatesEnabled(False)
         w.setRowCount(len(self.filtered))
         for i,r in enumerate(self.filtered):
-            title = r["title"] or r["url"] or "未识别题名"
+            title = r["title"] or r.get("citation") or r["url"] or "未识别题名"
             status = self.state(r)
             note = explanation(r)
             hint = f"第 {r['index']} 条 · {r['publisher']} · {ROUTES[r['route']]}\n{title}\n{r['url']}\n{note}"
@@ -549,6 +549,8 @@ class TaskBoard(QWidget):
         body.setReadOnly(True)
         body.setPlainText("\n\n".join(str(t) for t in (
             f"清单第 {r['index']} 条    原编号 {r['ref']}    {STATES.get(self.state(r))}",
+            f"来源 PDF 第 {r['reference_page']} 页" if r.get("reference_page") else "",
+            r.get("citation"),
             r["title"],r["journal"],f"{r['publisher']}    {ROUTES[r['route']]}",
             r.get("index_url"),r["url"],r.get("fallback_url"),r.get("source_url"),r.get("history_url"),
             r.get("identifier_source"),

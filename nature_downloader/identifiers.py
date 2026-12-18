@@ -29,6 +29,42 @@ def searchable(title):
             and not re.search(r"(?i)https?:|www\.|@|\\|[?#=](?=\S)|^/|[\x00-\x1f]|10\.\d{4,}/", title))
 
 
+def volume_fields(text):
+    """Untitled journal citations, e.g. 'A. Author, J. Example 12, 34 (2001)'."""
+    match = re.fullmatch(r"(.+), ([^,]+?) (\d{1,5})(?:\(\d+\))?,\s*"
+                         r"([a-zA-Z]?\d+[a-zA-Z]?)(?:[-–]\d+)? \(((?:18|19|20)\d\d)\)\.?", text)
+    if not match:
+        return {}
+    authors, journal, volume, page, year = match.groups()
+    first = re.split(r",| and ", authors, 1)[0]
+    surname = re.fullmatch(r"(?:[A-Z]\.[ -]*)+([^\d.,]+)", first)
+    if not surname or re.search(r'["“”]', authors):
+        return {}
+    return dict(author=surname[1], journal=journal, year=year, volume=volume, page=page)
+
+
+def _surname(author):
+    first = re.split(r",| and ", author, 1)[0].strip()
+    return re.sub(r"^(?:[A-Z]\.[ -]*)+", "", first)
+
+
+def bibliography_query(record):
+    """Only send the five validated fields. Do not send free-form missing-title text."""
+    author = _surname(record.get("author", ""))
+    journal = record.get("journal", "").strip()
+    year = str(record.get("year", ""))
+    volume = record.get("volume", "")
+    page = re.split(r"[-–—]", record.get("page", ""))[0]
+    if (re.fullmatch(r"[^\W\d_][\w.’' -]{0,59}", author)
+            and re.fullmatch(r"[\w .&'’()\-:]{2,100}", journal)
+            and not _venue(journal).startswith("arxiv") and _venue(journal)
+            and re.fullmatch(r"(?:18|19|20)\d{2}", year)
+            and re.fullmatch(r"\d{1,5}", volume)
+            and re.fullmatch(r"[a-zA-Z]?\d{1,10}[a-zA-Z]?", page)):
+        return " ".join((author, journal, year, volume, page))
+    return ""
+
+
 def citation_fields(text):
     """Split common journal references. Never use a volume/page string as a title."""
     year = r"\(((?:18|19|20)\d{2})[a-z]?\)"
@@ -187,15 +223,27 @@ def _journal_matches(wanted, actual):
                     for a, b in zip(words, other)))
 
 
-def _crossref(items, record):
+def _abbreviation(wanted, actual):
+    # Allow "Am. J. Phys." for "American Journal of Physics" only with volume/page evidence.
+    short = wanted.split()
+    full = [v for v in actual.split() if v not in {"of", "the", "and"}]
+    return (len(short) == len(full) >= 2 and "." in wanted and any(len(w.rstrip(".")) >= 3 for w in short)
+            and all(a == b or (a.endswith(".") or i == len(short)-1)
+                    and b.startswith(a.rstrip(".")) for i, (a, b) in enumerate(zip(short, full))))
+
+
+def _crossref(items, record, *, bibliography=False):
     year, venue = _year(record), _venue(record.get("journal", ""))
     author = normalized(record.get("author", ""))
+    if bibliography:
+        author = normalized(_surname(record["author"]))
     choices, candidates = {}, {}
     for item in items:
         if not isinstance(item, dict) or item.get("type") not in {"journal-article", "proceedings-article"}:
             continue
         titles = item.get("title")
-        if not isinstance(titles, list) or not titles or normalized(str(titles[0])) != normalized(record["title"]):
+        if not bibliography and (not isinstance(titles, list) or not titles
+                                 or normalized(str(titles[0])) != normalized(record["title"])):
             continue
         doi = str(item.get("DOI", "")).lower()
         if not re.fullmatch(r"10\.\d{4,9}/[-._;()/:a-z0-9]+", doi):
@@ -206,6 +254,19 @@ def _crossref(items, record):
                   for v in item.get(k) or []}
         authors = item.get("author") or [{}]
         family = normalized(str(authors[0].get("family") or ""))
+        if bibliography:
+            page = re.split(r"[-–—]", record["page"])[0].casefold()
+            pages = {re.split(r"[-–—]", str(item.get(k) or ""))[0].casefold()
+                     for k in ("page", "article-number")}
+            if family != author or year not in years or page not in pages:
+                continue
+            venue_ok = any(_journal_matches(venue, v) or _abbreviation(venue, v) for v in venues)
+            volume_ok = record["volume"] == str(item.get("volume", ""))
+            if venue_ok and volume_ok:
+                choices[doi] = "https://doi.org/" + doi
+            elif venue_ok or volume_ok:
+                candidates[doi] = "https://doi.org/" + doi
+            continue
         if (year and year not in years
                 or author and (not family or not re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", author))):
             continue
@@ -214,11 +275,11 @@ def _crossref(items, record):
             continue
         choices[doi] = "https://doi.org/" + doi
     if len(choices) == 1:
-        return Evidence(next(iter(choices.values())), "Crossref · 题名匹配")
+        return Evidence(next(iter(choices.values())), "Crossref · 作者刊名年卷页匹配" if bibliography else "Crossref · 题名匹配")
     if choices:
         return Evidence("", "Crossref", "多个 DOI 同时匹配，请核对")
     if len(candidates) == 1:
-        return Evidence(next(iter(candidates.values())), "Crossref", "同题名候选的刊名未能核实，请核对")
+        return Evidence(next(iter(candidates.values())), "Crossref", "候选的刊名或卷号未能核实，请核对")
 
 
 def _arxiv(entries, record):
@@ -243,17 +304,22 @@ def _arxiv(entries, record):
 
 
 class TitleLookup:
-    """Per-import cache. Only the title goes to the chosen metadata provider."""
+    """Per-import cache with shared Crossref request pacing and stop state."""
     def __init__(self):
         self.cache = {}
         self.stopped = set()
         self.next_request = {}
 
-    def _fetch(self, provider, title):
+    def _fetch(self, provider, title, *, bibliography=False):
         arxiv = provider == "arXiv"
         if arxiv:
             query = urlencode({"search_query": 'ti:"' + title.replace('"', ' ') + '"', "max_results": 10})
             endpoint = "https://export.arxiv.org/api/query?"
+        elif bibliography:
+            query = urlencode({"query.bibliographic": title, "rows": 10,
+                               "select": "DOI,author,volume,page,article-number,container-title,"
+                                         "short-container-title,published,published-print,published-online,type"})
+            endpoint = "https://api.crossref.org/works?"
         else:
             query = urlencode({"query.title": title, "rows": 10})
             endpoint = "https://api.crossref.org/works?"
@@ -267,17 +333,20 @@ class TitleLookup:
             return fromstring(payload).findall("{*}entry")
         return json.loads(payload)["message"]["items"]
 
-    def search(self, record):
+    def search(self, record, *, citation=""):
         from xml.etree.ElementTree import ParseError
-        title = record["title"]
+        title = citation or record["title"]
         # Never search for a preprint as a fallback for a journal article.
         arxiv = _venue(record.get("journal", "")).startswith("arxiv")
         provider = "arXiv" if arxiv else "Crossref"
-        key = provider, normalized(title)
+        key = provider, bool(citation), normalized(title)
         try:
             if key not in self.cache and provider not in self.stopped:
-                self.cache[key] = self._fetch(provider, title)
+                self.cache[key] = self._fetch(provider, title, bibliography=bool(citation))
             if isinstance(self.cache.get(key), list):
+                if citation:
+                    return (_crossref(self.cache[key], record, bibliography=True)
+                            or Evidence("", provider, "未找到作者、刊名、年份、卷号和起始页一致的 DOI"))
                 match = (_arxiv if arxiv else _crossref)(self.cache[key], record)
                 return match or Evidence("", provider, "未找到题名和书目信息一致的标识符")
         except HTTPError as exc:
