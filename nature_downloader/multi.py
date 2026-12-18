@@ -480,7 +480,7 @@ def _admit(group, gate):
 def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=False,
               preflight_only=False, individual=False, finish_auth=False, interval=0,
               extend_sso=False, open_auth_list=False, center=None, force=False, reauthenticate=False,
-              auth_workers=14, sso_workers=1, planned=False, lookup=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2) -> int:
+              auth_workers=14, sso_workers=1, planned=False, lookup=False, lookup_titles=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2) -> int:
     root = output_dir.resolve()
     report_path = root / "multi-results.json"
     report = dict(phase="preflight", status="running", results=[], cooldowns={},
@@ -515,7 +515,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
     try:
         if planned:
             from .jobs import prepare as prepare_job, groups_for
-            manifest = prepare_job(source, root, center, resume=resume, lookup=lookup)
+            manifest = prepare_job(source, root, center, resume=resume, lookup=lookup, lookup_titles=lookup_titles)
             dashboard.manifest = manifest
             groups = groups_for(manifest)
             report.update(task_dir=str(root), input_total=manifest["total"],

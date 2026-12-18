@@ -121,6 +121,7 @@ def main(*, agent: bool = False) -> int:
     if agent:
         parser.add_argument("--permissions", action="store_true", help="打开科大共享平台的桌面权限中心")
         parser.add_argument("--plan-only", action="store_true", help="仅生成任务计划，不打开浏览器")
+        parser.add_argument("--lookup-titles", action="store_true", help="向 Crossref 或 arXiv 查询尚缺入口的公开题名")
         parser.add_argument("--lookup-index", action="store_true", help="向 Semantic Scholar 查询未匹配的公开论文 ID")
         parser.add_argument("--per-article", action="store_true", help="恢复逐篇预检，忽略平台放行记录")
         parser.add_argument("--refresh-auth", action="store_true", help="同时复核公开平台代表页")
@@ -165,6 +166,8 @@ def main(*, agent: bool = False) -> int:
             parser.error("--download-workers 和 --no-tail-parallel 仅用于跨平台下载任务")
         if args.auth_workers is not None and not args.multi:
             parser.error("--auth-workers 仅用于 --multi")
+        if args.lookup_titles and (not args.multi or args.per_article or args.preflight_only):
+            parser.error("--lookup-titles 仅适用于跨平台任务规划")
         if (args.plan_only or args.lookup_index) and not args.multi:
             parser.error("--plan-only 和 --lookup-index 仅用于 --multi")
         if args.sso_workers > 1 and not args.reauthenticate:
@@ -216,7 +219,7 @@ def main(*, agent: bool = False) -> int:
                     if not planned or args.resume or args.finish_auth or args.wait_for_auth:
                         parser.error("--plan-only 只用于新建计划，不与预检、认证或续跑混用")
                     from .jobs import plan_only
-                    return plan_only(args.input_file, args.output_dir, args.lookup_index)
+                    return plan_only(args.input_file, args.output_dir, args.lookup_index, args.lookup_titles)
                 from .multi import run_multi
                 show = args.wait_for_auth if args.open_auth_list is None else args.open_auth_list
                 if show and not args.per_article:
@@ -231,7 +234,7 @@ def main(*, agent: bool = False) -> int:
                                  reauthenticate=args.reauthenticate,
                                  auth_workers=args.auth_workers or 14,
                                  sso_workers=args.sso_workers,
-                                 planned=planned, lookup=args.lookup_index,
+                                 planned=planned, lookup=args.lookup_index, lookup_titles=args.lookup_titles,
                                  ieee_tail_pages=args.ieee_tail_pages or 2,
                                  download_workers=args.download_workers or 14, tail_parallel=not args.no_tail_parallel, quantum_arxiv=args.quantum_arxiv,
                                  interval=args.min_article_interval)

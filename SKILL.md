@@ -25,6 +25,8 @@ if ($LASTEXITCODE -ne 0 -or !$plan.path) { throw $plan.message }
 $job = Split-Path -Parent $plan.path
 ```
 
+规划会自动核对清单中指定的本地 PDF 和历史成功记录。用户要求联网补全公开题名时，首次规划加 `--lookup-titles`，仅明确标注 arXiv 的题名查 arXiv，其余题名查 Crossref。不要提交未公开题名。汇报时把自动补全、候选待核对和可下载数量分开，候选入口不能直接执行。
+
 3. 区分可执行、重复和搁置项。用户只要求规划时到此为止。明确要求下载且有可执行项时，直接运行下方命令。续跑已有任务时从原任务的 `task-plan.json` 恢复 `$job`，无需再次规划。
 
 ```powershell

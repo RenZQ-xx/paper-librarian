@@ -27,7 +27,7 @@ def open_panel():
     return True
 
 
-def start_job(root, source=None, *, lookup=False, finish=False, workers=14, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2):
+def start_job(root, source=None, *, lookup=False, lookup_titles=False, finish=False, workers=14, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2):
     """Import in a child process, or execute exactly the previously reviewed plan."""
     exe = Path(sys.executable)
     if os.name == "nt":
@@ -39,6 +39,8 @@ def start_job(root, source=None, *, lookup=False, finish=False, workers=14, quan
         args.append("--plan-only")
         if lookup:
             args.append("--lookup-index")
+        if lookup_titles:
+            args.append("--lookup-titles")
     else:
         args.extend(["--resume", "--wait-for-auth", "--auth-workers", "14"])
         if quantum_arxiv:

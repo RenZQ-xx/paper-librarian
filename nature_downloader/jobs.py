@@ -30,6 +30,8 @@ def explanation(row):
 
 
 def _reason(row):
+    if row.get("identifier_reason"):
+        return row["identifier_reason"]
     if row.get("code") == "arxiv_withdrawn":
         version = row.get("withdrawn_version", "")
         previous = row.get("history_url", "").rsplit("/", 1)[-1]
@@ -91,13 +93,15 @@ def write_csv(path, data):
         with tmp.open("w", encoding="utf-8-sig", newline="") as out:
             writer = csv.writer(out)
             writer.writerow(("清单序号","原编号","题名","期刊","平台","入口类别","子批次","状态",
-                             "说明","版本","论文链接","原始索引","文件路径","作者版入口","正式版来源","可查历史版"))
+                             "说明","版本","论文链接","原始索引","文件路径","作者版入口","正式版来源","可查历史版",
+                             "补全来源","候选入口","补全前入口"))
             for row in data["results"]:
                 writer.writerow(map(safe, (row["index"], row["ref"], row["title"], row["journal"],
                     row["publisher"], ROUTES[row["route"]], row.get("part",""),
                     status_label(row, row["status"]), explanation(row),
                     version_label(row), row["url"], row.get("index_url",""), row.get("path",""),
-                    row.get("fallback_url",""),row.get("source_url",""),row.get("history_url",""))))
+                    row.get("fallback_url",""),row.get("source_url",""),row.get("history_url",""),
+                    row.get("identifier_source",""),row.get("candidate_url",""),row.get("original_url",""))))
         tmp.replace(path)
     except OSError:
         logging.getLogger(__name__).warning("无法更新 %s，完整记录请查看任务 JSON。", path)
@@ -138,7 +142,7 @@ def snapshot(root, manifest, *, phase, status, rows=(), current=None, delivered=
     return data
 
 
-def prepare(source, root, center, *, resume=False, lookup=False):
+def prepare(source, root, center, *, resume=False, lookup=False, lookup_titles=False):
     """Freeze batch assignment across retries, even if the local catalogue changes."""
     source, root = source.resolve(), root.resolve()
     target = root / "task-plan.json"
@@ -169,7 +173,8 @@ def prepare(source, root, center, *, resume=False, lookup=False):
                 raise TaskError("任务清单入口或分批已变化。")
             counts[pub] += 1
     else:
-        manifest = plan(source, catalog=local_catalog(center.downloads), lookup=lookup)
+        manifest = plan(source, catalog=local_catalog(center.downloads), lookup=lookup,
+                        downloads=center.downloads, lookup_titles=lookup_titles)
         manifest["source_sha256"] = checksum
         write_report(target, manifest)
         snapshot(root, manifest, phase="planned", status="planned")
@@ -201,14 +206,15 @@ def publish_task(dashboard, manifest):
              delivered=dashboard.delivered if report["status"] == "running" else None)
 
 
-def plan_only(source, root, lookup=False):
+def plan_only(source, root, lookup=False, lookup_titles=False):
     from .permissions import Permissions
     try:
         center = Permissions()
         with center.task():
-            data = prepare(source, root, center, lookup=lookup)
+            data = prepare(source, root, center, lookup=lookup, lookup_titles=lookup_titles)
         print(json.dumps(dict(status="planned", total=data["total"], executable=data["executable"],
-                              parts=data["parts"], path=str((root/"task-plan.json").resolve()))))
+                              completed_identifiers=data["completed_identifiers"],
+                              identifier_reviews=data["identifier_reviews"], parts=data["parts"], path=str((root/"task-plan.json").resolve()))))
         return 0
     except (ValueError, OSError, TaskError) as exc:
         print(json.dumps(dict(status="error", message=str(exc) if isinstance(exc,TaskError)

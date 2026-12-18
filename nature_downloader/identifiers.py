@@ -1,0 +1,235 @@
+"""Conservative identifier evidence for new plans. No browser or session access."""
+from collections import defaultdict
+from dataclasses import dataclass
+import json
+import re
+import time
+import unicodedata
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from .resolver import ARXIV_ID
+
+
+@dataclass(frozen=True)
+class Evidence:
+    url: str
+    source: str
+    review: str = ""
+
+
+def normalized(text):
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(re.sub("[‐‑‒–—]", "-", text).split()).strip(" .。")
+
+
+def searchable(title):
+    return (12 <= len(title) <= 450 and sum(c.isalnum() for c in title) >= 10
+            and not re.search(r"(?i)https?:|www\.|@|\\|[?#=](?=\S)|^/|[\x00-\x1f]|10\.\d{4,}/", title))
+
+
+_STAMP = re.compile(r"\barXiv:\s*(\S+v[1-9]\d*)\s+(?:\[[^]]{1,40}\]\s+)?"
+                    r"\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\b", re.I)
+_DOI = re.compile(r"(?:\bdoi\s*:\s*|digital object identi\s*fier\s+|https?://(?:dx\.)?doi\.org/)"
+                  r"(10\.\d{4,9}/[-._;()/:a-z0-9]+)", re.I)
+
+
+def _compact(text):
+    # Some PDF fonts render an fi ligature as a form feed.
+    return re.sub(r"\s+", "", normalized(text.replace("\f", "fi")))
+
+
+def pdf_evidence(directory, record):
+    """Only inspect an explicitly named local PDF within the input tree."""
+    name = record.get("pdf")
+    if not name or name.startswith(("\\\\", "//")) or not name.lower().endswith(".pdf"):
+        return None
+    try:
+        base = directory.resolve()
+        path = base / name
+        if (not path.is_relative_to(base) or ".." in path.parts or path.is_reserved()
+                or ":" in str(path.relative_to(base)) or not path.resolve().is_relative_to(base)
+                or not path.is_file() or path.stat().st_size > 64 * 1024**2):
+            return None
+        from pypdf import PdfReader
+        with path.open("rb") as stream:
+            pdf = PdfReader(stream)
+            page = pdf.pages[0].extract_text()
+            title = (pdf.metadata or {}).get("/Title", "")
+    except Exception:
+        # Damaged, encrypted or unreadable files must not abort other records.
+        return None
+    text = unicodedata.normalize("NFKC", page)
+    front = re.split(r"(?im)^\s*(?:references|bibliography)\s*$", text[:5000])[0]
+    ids = {i for i in _STAMP.findall(text) if ARXIV_ID.fullmatch(i)}
+    dois = {i.rstrip(".,;").lower() for i in _DOI.findall(front)}
+    if len(ids) + len(dois) != 1:
+        return None
+    wanted = _compact(record["title"])
+    heading = _compact(_STAMP.sub("", text)[:650])
+    matches = wanted == _compact(str(title)) or 0 <= heading.find(wanted) <= 90
+    reason = "" if matches else "PDF 首页与清单题名不符，请核对"
+    if ids:
+        venue = _venue(record.get("journal", ""))
+        if venue and not venue.startswith("arxiv"):
+            reason = reason or "本地仅发现预印本，需核对期刊版本"
+        return Evidence("https://arxiv.org/abs/" + ids.pop(), "本地 PDF · arXiv 版本戳", reason)
+    if not re.search(r"(?i)(?:\bdoi\s*:|digital object identi\s*fier)\s*10\.", front):
+        reason = reason or "首页仅见 DOI 链接，请确认是否为本文"
+    return Evidence("https://doi.org/" + dois.pop(), "本地 PDF · 首页 DOI", reason)
+
+
+def history_index(downloads, wanted):
+    """Use only successful result rows, never a pending plan or a free-form CSV."""
+    found = defaultdict(list)
+    if downloads and wanted:
+        for pattern in ("*/multi-results.json", "*/*/multi-results.json"):
+            for file in downloads.glob(pattern):
+                try:
+                    data = json.loads(file.read_text("utf-8-sig"))
+                except (ValueError, OSError):
+                    continue
+                rows = data.get("results") if isinstance(data, dict) else None
+                for row in rows if isinstance(rows, list) else ():
+                    if (isinstance(row, dict) and row.get("status") == "ok"
+                            and isinstance(row.get("title"), str) and isinstance(row.get("url"), str)):
+                        key = normalized(row["title"])
+                        if key in wanted:
+                            found[key].append(row)
+    return found
+
+
+def _venue(value):
+    name = normalized(value.strip("* "))
+    return "" if name in {"unknown", "unknown journal", "未知", "n/a"} else name
+
+
+def _year(record):
+    match = re.search(r"\b(?:19|20)\d\d\b", str(record.get("year", "")))
+    return match[0] if match else ""
+
+
+def history_evidence(hits, record):
+    venue, year = _venue(record.get("journal", "")), _year(record)
+    choices = {}
+    for row in hits:
+        other = _venue(str(row.get("journal") or ""))
+        if venue and other and not (venue == other or (len(venue) >= 20 and other.startswith(venue)
+                                                      and record["journal"].endswith("..."))):
+            continue
+        if year and _year(row) and year != _year(row):
+            continue
+        author = record.get("author")
+        if author and row.get("author") and normalized(author) != normalized(str(row["author"])):
+            continue
+        url = row["url"]
+        if venue and not venue.startswith("arxiv") and url.lower().startswith(
+                ("https://arxiv.org/", "https://doi.org/10.48550/arxiv.")):
+            continue
+        if not url.startswith("https://") or any(c in url for c in "?#@"):
+            continue
+        choices[url.casefold().rstrip("/")] = url
+    if len(choices) == 1:
+        return Evidence(next(iter(choices.values())), "历史下载 · 同题名")
+    if choices:
+        return Evidence("", "历史下载", "历史中存在多个同名入口，请核对")
+
+
+def _crossref(items, record):
+    year, venue = _year(record), _venue(record.get("journal", ""))
+    author = normalized(record.get("author", ""))
+    choices = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") not in {"journal-article", "proceedings-article"}:
+            continue
+        titles = item.get("title")
+        if not isinstance(titles, list) or not titles or normalized(str(titles[0])) != normalized(record["title"]):
+            continue
+        doi = str(item.get("DOI", "")).lower()
+        if not re.fullmatch(r"10\.\d{4,9}/[-._;()/:a-z0-9]+", doi):
+            continue
+        years = {str(parts[0]) for key in ("published", "published-online", "published-print")
+                 for parts in (item.get(key) or {}).get("date-parts", []) if parts}
+        venues = {_venue(str(v)) for k in ("container-title", "short-container-title")
+                  for v in item.get(k) or []}
+        authors = item.get("author") or [{}]
+        family = normalized(str(authors[0].get("family") or ""))
+        if (year and year not in years or venue and venue not in venues
+                or author and (not family or not re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", author))):
+            continue
+        choices[doi] = "https://doi.org/" + doi
+    if len(choices) == 1:
+        return Evidence(next(iter(choices.values())), "Crossref · 题名匹配")
+    if choices:
+        return Evidence("", "Crossref", "多个 DOI 同时匹配，请核对")
+
+
+def _arxiv(entries, record):
+    author = normalized(record.get("author", ""))
+    year = _year(record)
+    choices = set()
+    for item in entries:
+        if normalized(item.findtext("{*}title") or "") != normalized(record["title"]):
+            continue
+        if year and year != (item.findtext("{*}published") or "")[:4]:
+            continue
+        first = normalized(item.findtext("{*}author/{*}name") or "")
+        if author and (not first or not re.search(r"(?<!\w)" + re.escape(first.split()[-1]) + r"(?!\w)", author)):
+            continue
+        match = re.fullmatch(r"https?://arxiv\.org/abs/(\S+)", item.findtext("{*}id") or "")
+        if match and ARXIV_ID.fullmatch(match[1]):
+            choices.add("https://arxiv.org/abs/" + match[1])
+    if len(choices) == 1:
+        return Evidence(choices.pop(), "arXiv · 题名匹配")
+    if choices:
+        return Evidence("", "arXiv", "多个 arXiv 编号匹配，请核对")
+
+
+class TitleLookup:
+    """Per-import cache. Only the title goes to the chosen metadata provider."""
+    def __init__(self):
+        self.cache = {}
+        self.stopped = set()
+        self.next_request = {}
+
+    def _fetch(self, provider, title):
+        arxiv = provider == "arXiv"
+        if arxiv:
+            query = urlencode({"search_query": 'ti:"' + title.replace('"', ' ') + '"', "max_results": 10})
+            endpoint = "https://export.arxiv.org/api/query?"
+        else:
+            query = urlencode({"query.title": title, "rows": 10})
+            endpoint = "https://api.crossref.org/works?"
+        request = Request(endpoint + query, headers={"User-Agent": "PaperLibrarian/1.0"})
+        time.sleep(max(0, self.next_request.get(provider, 0) - time.monotonic()))
+        self.next_request[provider] = time.monotonic() + (3.1 if arxiv else 1)
+        with urlopen(request, timeout=10) as response:
+            payload = response.read(2_000_000)
+        if arxiv:
+            from defusedxml.ElementTree import fromstring
+            return fromstring(payload).findall("{*}entry")
+        return json.loads(payload)["message"]["items"]
+
+    def search(self, record):
+        from xml.etree.ElementTree import ParseError
+        title = record["title"]
+        # Never search for a preprint as a fallback for a journal article.
+        arxiv = _venue(record.get("journal", "")).startswith("arxiv")
+        provider = "arXiv" if arxiv else "Crossref"
+        key = provider, normalized(title)
+        try:
+            if key not in self.cache and provider not in self.stopped:
+                self.cache[key] = self._fetch(provider, title)
+            if isinstance(self.cache.get(key), list):
+                match = (_arxiv if arxiv else _crossref)(self.cache[key], record)
+                return match or Evidence("", provider, "未找到题名和书目信息一致的标识符")
+        except HTTPError as exc:
+            if exc.code in {403, 429} or exc.code >= 500:
+                self.stopped.add(provider)
+            self.cache[key] = None
+        except OSError:
+            self.stopped.add(provider)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, ParseError):
+            self.cache[key] = None
+        return Evidence("", provider, "题名查询未完成，请稍后重试")

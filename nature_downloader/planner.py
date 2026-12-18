@@ -28,7 +28,10 @@ HEADERS = {
     "journal": ("journal", "期刊", "期刊名", "刊名", "刊物或来源", "venue", "container-title", "booktitle"),
     "url": ("url", "链接", "网址", "论文链接", "复测输入", "link"),
     "doi": ("doi", "doi链接", "doi link"),
-    "arxiv": ("arxiv", "arxiv id", "eprint"),
+    "arxiv": ("arxiv", "arxiv id", "eprint", "arxiv编号"),
+    "pdf": ("本地 pdf", "本地pdf", "pdf", "pdf_path", "pdf path", "本地文件"),
+    "author": ("author", "authors", "作者", "第一作者"),
+    "year": ("year", "年份", "出版年"),
 }
 REASONS = {"missing": "没有 DOI 或论文入口", "unsupported": "平台或论文路径尚未接入",
            "ambiguous": "同一条出现多个 DOI，请拆分", "index": "索引页尚未匹配论文标识",
@@ -48,6 +51,8 @@ def _columns(record):
         return _line(_field(record))
     src = {str(k).strip().casefold(): _field(v) for k, v in record.items()}
     fields = {k: next((src[a] for a in names if src.get(a)), "") for k, names in HEADERS.items()}
+    if not fields["arxiv"] and not fields["url"]:
+        fields["url"] = src.get("arxiv 链接") or src.get("arxiv链接", "")
     if not any(fields.values()):
         return _line(" ".join(src.values()))
     for key in ("url","doi","title"):
@@ -83,12 +88,16 @@ def _line(line):
     match = NUMBER.match(line)
     ref = (match[1] or match[2]) if match else ""
     body = line[match.end():] if match else line
-    body = re.sub(r'^(?:[-*•]\s+|\[[^\]]+\]\s*\(\d{4}\)\s*)', '', body)
-    citation = re.fullmatch(r"\(\d{4}\)\s+(.+?)\s+—\s+.+?\s+·\s+(.+?)\s+·\s+(.+)", body)
-    if citation and DOI.search(citation[3]):
-        return dict(ref=ref, title=citation[1], journal=citation[2], text=citation[3])
+    body = re.sub(r'^(?:[-*•]\s+|\[[^\]]+\]\s*(?=\(\d{4}\)))', '', body)
+    citation = re.fullmatch(r"\((\d{4})\)\s+(.+?)\s+—\s+(.+?)\s+·\s+(.+?)(?:\s+·\s+(.+))?", body)
+    if citation:
+        return dict(ref=ref, year=citation[1], title=citation[2], author=citation[3],
+                    journal=citation[4], text=citation[5] or citation[2])
     title = URL.sub("", _corrected(body) or body)
     title = DOI.sub("", ARXIV.sub("", title)).strip(" \t,.;—–-:|")
+    year = re.match(r"^\((\d{4})\)\s+", title)
+    if year:
+        return dict(ref=ref, year=year[1], title=title[year.end():], text=body)
     return dict(ref=ref, title="" if title.lower() == "doi" else title, text=body)
 
 
@@ -139,7 +148,8 @@ def records(source):
             fields = dict(re.findall(r"(?m)^(\w\w)\s+-\s*(.+)$", block))
             if fields:
                 yield _columns(dict(doi=fields.get("DO"), url=fields.get("UR"), ref=fields.get("ID"),
-                                    title=fields.get("TI") or fields.get("T1"),
+                                    title=fields.get("TI") or fields.get("T1"), year=fields.get("PY"),
+                                    author=next(iter(re.findall(r"(?m)^AU\s+-\s*(.+)$", block)), ""),
                                     journal=fields.get("JO") or fields.get("JF") or fields.get("T2")))
     elif ext == ".bib" or re.match(r"@\w+\s*[{(]", text):
         for b in re.split(r"(?m)^\s*(?=@\w+\s*[{(])", text):
@@ -298,7 +308,65 @@ def local_catalog(downloads):
     return catalog
 
 
-def plan(source, *, catalog=None, progress=None, lookup=False):
+def _assign(row, pub, url):
+    row.update(url=url, publisher=pub, route="public" if pub in PUBLIC else
+               "browser" if pub in BROWSER_ONLY else "shared" if pub in SHAREABLE else "individual")
+
+
+def _complete(rows, inputs, directory, downloads, online):
+    from .identifiers import (TitleLookup, history_evidence, history_index, normalized,
+                              pdf_evidence, searchable)
+
+    missing = [(row, rec) for row, rec in zip(rows, inputs)
+               if row.get("code") in {"missing", "index", "lookup"}
+               and not rec.get("doi") and not rec.get("arxiv")
+               and (not rec.get("url") or row.get("code") != "missing")
+               and searchable(rec.get("title", ""))]
+    history = history_index(downloads, {normalized(r["title"]) for r, _ in missing})
+    lookup = TitleLookup() if online else None
+    versions = set()
+    for row, rec in missing:
+        evidence = pdf_evidence(directory, rec)
+        if not evidence:
+            evidence = history_evidence(history[normalized(row["title"])], rec)
+        if not evidence and lookup:
+            evidence = lookup.search(rec)
+        if not evidence:
+            continue
+        row["identifier_source"] = evidence.source
+        if evidence.review:
+            row.update(identifier_reason=evidence.review, candidate_url=evidence.url)
+            continue
+        if row.get("url"):
+            row["index_url"] = row["url"]
+            row["original_url"] = row["url"]
+        try:
+            pub, url = route(evidence.url)
+        except (ValueError, TaskError, UnicodeError):
+            if evidence.url.startswith("https://doi.org/"):
+                row.update(url=evidence.url, code="unsupported")
+            else:
+                row["identifier_reason"] = "历史入口未通过平台检查"
+            continue
+        _assign(row, pub, url)
+        row.pop("code", None)
+        row["match"] = "自动补全 · " + evidence.source
+        if pub == "arXiv":
+            versions.add(re.sub(r"v\d+$", "", url))
+
+    # A new versioned record can share its base ID with a different title.
+    # Only pin an unversioned sibling when its own PDF independently confirms it.
+    for row, rec in zip(rows, inputs):
+        if row["url"] not in versions or row.get("identifier_source") or not rec.get("title"):
+            continue
+        evidence = pdf_evidence(directory, rec)
+        if (evidence and not evidence.review
+                and re.fullmatch(re.escape(row["url"]) + r"v\d+", evidence.url)):
+            row.update(original_url=row["url"], url=evidence.url, identifier_source=evidence.source,
+                       match="自动补全 · arXiv 版本")
+
+
+def plan(source, *, catalog=None, progress=None, lookup=False, downloads=None, lookup_titles=False):
     from zipfile import BadZipFile
     from xml.etree.ElementTree import ParseError
     try:
@@ -349,21 +417,26 @@ def plan(source, *, catalog=None, progress=None, lookup=False):
                     row[key] = meta[key]
             if row.get("index_url"):
                 row["match"] = meta.get("match_source", "历史核验")
-            row.update(url=url, publisher=pub, route="public" if pub in PUBLIC else
-                       "browser" if pub in BROWSER_ONLY else "shared" if pub in SHAREABLE else "individual")
+            _assign(row, pub, url)
             if pub == "IOPscience" and LEGACY_AAS_DOI.fullmatch(urlsplit(url).path):
                 row["match"] = "旧版 DOI，执行时核对出版平台"
-            entries[_key(url)].append(row)
             break
         else:
             row["code"] = reason
             if reason == "ambiguous":
                 body = " ".join(record.get(k,"") for k in ("doi","url","text","title"))
                 row["url"] = " · ".join(dict.fromkeys(_trim(d.split("?")[0]) for d in DOI.findall(body)))[:600]
+    _complete(rows, inputs, source.parent, downloads, lookup_titles)
+    for row in rows:
+        if row["route"] != "held":
+            entries[_key(row["url"])].append(row)
     counts = _classify_entries(entries)
     return dict(version=2, name=source.stem, created=datetime.now(timezone.utc).isoformat(),
                 total=len(rows), executable=sum(counts.values()), platforms=len(counts),
-                parts=len(counts), results=rows)
+                parts=len(counts), results=rows,
+                completed_identifiers=sum(bool(r.get("identifier_source") and not r.get("identifier_reason"))
+                                          for r in rows),
+                identifier_reviews=sum(bool(r.get("identifier_reason")) for r in rows))
 
 
 def _index_id(url):

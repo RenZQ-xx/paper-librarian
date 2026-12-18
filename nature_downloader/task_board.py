@@ -88,7 +88,7 @@ class ImportDialog(QDialog):
         box.setContentsMargins(23, 20, 23, 20)
         box.setSpacing(12)
         box.addWidget(label("导入文献清单", "font-size:20px;font-weight:bold"))
-        box.addWidget(label("先生成计划，确认后再启动认证和下载。请只提供公开论文入口。"))
+        box.addWidget(label("缺少入口时自动核对本地 PDF 和下载记录。确认计划后再认证和下载。"))
         tools = QHBoxLayout()
         tools.addWidget(action("选择文件", self.browse))
         self.file_label = label("TXT、Markdown、CSV、TSV、Excel、JSON、RIS、BibTeX")
@@ -100,6 +100,9 @@ class ImportDialog(QDialog):
         self.lookup = QCheckBox("联网查询未匹配的 Semantic Scholar 论文 ID")
         self.lookup.setToolTip("仅向 Semantic Scholar 发送公开论文 ID。关闭时只匹配本地历史记录。")
         box.addWidget(self.lookup)
+        self.lookup_titles = QCheckBox("联网查询仍缺入口的公开题名（Crossref / arXiv）")
+        self.lookup_titles.setToolTip("明确标为 arXiv 的题名发给 arXiv，其他题名发给 Crossref。请勿用于含未公开内容的清单。")
+        box.addWidget(self.lookup_titles)
         bottom = QHBoxLayout()
         bottom.addWidget(action("清空", self.reset))
         bottom.addStretch()
@@ -369,7 +372,8 @@ class TaskBoard(QWidget):
                 if not source:
                     source = root / "粘贴清单.txt"
                     source.write_text(dialog.paste.toPlainText(), encoding="utf8")
-                self.worker = start_job(root, source, lookup=dialog.lookup.isChecked())
+                self.worker = start_job(root, source, lookup=dialog.lookup.isChecked(),
+                                        lookup_titles=dialog.lookup_titles.isChecked())
                 self.importing = root
                 self.warning.hide()
                 self.footer.clear()
@@ -419,7 +423,10 @@ class TaskBoard(QWidget):
             self.now.setToolTip(desc)
             self.now.setText(self.now.fontMetrics().elidedText(desc, Qt.ElideRight, max(self.width()-100, 480)))
         counts = Counter(d["counts"])
-        self.overview.setText(f"共 {d['total']} 条    ·    {d['platforms']} 个平台    ·    可执行 {d['executable']} 篇")
+        overview = f"共 {d['total']} 条    ·    {d['platforms']} 个平台    ·    可执行 {d['executable']} 篇"
+        if d.get("completed_identifiers") or d.get("identifier_reviews"):
+            overview += f"    ·    补全 {d['completed_identifiers']}    ·    待核对 {d['identifier_reviews']}"
+        self.overview.setText(overview)
         self.bar.setRange(0, max(1,d["executable"]))
         self.bar.setValue(counts["ok"])
         self.bar.setToolTip("已下载或校验复用 / 可执行条目")
@@ -510,7 +517,7 @@ class TaskBoard(QWidget):
                          if (not self.platform or r["publisher"] == self.platform)
                          and (not status or self.state(r) == status)
                          and (not query or any(query in str(r.get(k,"")).casefold()
-                             for k in ("publisher","title","ref","journal","url","index","index_url")))]
+                             for k in ("publisher","title","ref","journal","url","index","index_url","candidate_url","identifier_source")))]
         w = self.articles
         w.setUpdatesEnabled(False)
         w.setRowCount(len(self.filtered))
@@ -543,6 +550,9 @@ class TaskBoard(QWidget):
             f"清单第 {r['index']} 条    原编号 {r['ref']}    {STATES.get(self.state(r))}",
             r["title"],r["journal"],f"{r['publisher']}    {ROUTES[r['route']]}",
             r.get("index_url"),r["url"],r.get("fallback_url"),r.get("source_url"),r.get("history_url"),
+            r.get("identifier_source"),
+            f"待核对入口  {r['candidate_url']}" if r.get("candidate_url") else "",
+            f"原入口  {r['original_url']}" if r.get("original_url") else "",
             explanation(r),r.get("code"),r.get("path")) if t))
         box.addWidget(body)
         box.addWidget(action("关闭", d.accept), 0, Qt.AlignRight)
