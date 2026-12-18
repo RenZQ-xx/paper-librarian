@@ -97,7 +97,7 @@ class Completion(unittest.TestCase):
         self.assertIn("多个", held["identifier_reason"])
 
     @patch("nature_downloader.identifiers.urlopen")
-    def test_crossref_opt_in_metadata_and_cache(self, query):
+    def test_crossref_offline_metadata_and_cache(self, query):
         self.rows(TITLE)
         query.assert_not_called()
         query.return_value = result(DOI)
@@ -107,9 +107,61 @@ class Completion(unittest.TestCase):
             dict(title=TITLE, author="Other, E."), online=True)
         self.assertEqual(hit["url"], URL)
         self.assertTrue(all(row["status"] == "held" for row in (year, venue, author)))
+        self.assertEqual(venue["candidate_url"], URL)
+        self.assertFalse(venue["url"])
         query.assert_called_once()
         self.assertEqual(parse_qs(urlsplit(query.call_args.args[0].full_url).query),
                          {"query.title": [TITLE], "rows": ["10"]})
+
+    @patch("nature_downloader.identifiers.urlopen")
+    def test_cli_defaults_to_lookup_and_allows_offline(self, query):
+        from nature_downloader.__main__ import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        self.src.write_text(json.dumps([dict(title=TITLE, year=2020, author="Example")]), "utf8")
+        query.return_value = result(DOI)
+        for name, flags in [("offline", ["--no-lookup-titles"]), ("default", [])]:
+            dest = self.base / name
+            argv = ["download_paper.py", "--multi", "--plan-only", "--input-file", str(self.src),
+                    "--output-dir", str(dest), *flags]
+            with patch("sys.argv", argv), patch("nature_downloader.permissions.Permissions",
+                    return_value=Permissions(self.base / "home")), redirect_stdout(StringIO()):
+                self.assertEqual(main(agent=True), 0)
+            row, = json.loads((dest / "task-plan.json").read_text("utf8"))["results"]
+            self.assertEqual(row["url"], "" if flags else URL)
+        query.assert_called_once()
+
+    @patch("nature_downloader.identifiers.urlopen")
+    def test_query_only_title_from_references(self, query):
+        query.return_value = result(DOI)
+        rows = self.rows(
+            f'[1] A. Example and B. Other, “{TITLE},” Synth. Journal 2, 44 (2020).',
+            f'[2] Example, A., Other, B. & Third, C. {TITLE}. Synthetic Journal 2, 44 (2020).',
+            f'[3] Example A, Other B (2020a) {TITLE}. Synthetic Journal 2(1):44–50',
+            f'[4] A. Example, B. Other, {TITLE}, Synthetic Journal 2 (1) (2020) 44.',
+            '[5] A. Example, Synthetic Journal 2, 44 (2020).',
+            f'[6] A. Example, “{TITLE},” Synthetic Journal 2, 44 (2021).',
+            online=True)
+        self.assertEqual([r["status"] for r in rows], ["pending"] + ["duplicate"]*3 + ["held"]*2)
+        self.assertEqual(rows[0]["url"], URL)
+        query.assert_called_once()
+        self.assertEqual(parse_qs(urlsplit(query.call_args.args[0].full_url).query)["query.title"], [TITLE])
+
+    def test_group_headers_do_not_become_reference_links(self):
+        self.src = self.base / "refs.txt"
+        header = "Example et al. (2020)  ·  1 条\nSource paper\nJournal  ·  https://doi.org/" + ALT
+        self.src.write_text(f"{header}\n[1] {TITLE}\n{header}\n[1] {DOI}", "utf8")
+        rows = plan(self.src, lookup_titles=False)["results"]
+        self.assertEqual([r["url"].lower() for r in rows], ["", URL])
+
+    def test_structured_titles_before_numbered_citations_stay_separate(self):
+        self.src = self.base / "refs.txt"
+        self.src.write_text(f"(2020) {TITLE} — Example · Journal\n"
+                            "（2021）Second title — Other · Journal\n"
+                            f"[1] {DOI}\n[2] {ALT}", "utf8")
+        rows = plan(self.src, lookup_titles=False)["results"]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([r["title"] for r in rows[:2]], [TITLE, "Second title"])
 
     @patch("nature_downloader.identifiers.urlopen")
     def test_arxiv_only_for_explicit_source(self, query):

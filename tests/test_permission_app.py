@@ -67,6 +67,16 @@ class DesktopTests(unittest.TestCase):
         self.w.show()
         self.app.processEvents()
 
+    def test_import_defaults_to_public_title_lookup_and_respects_opt_out(self):
+        from nature_downloader.permission_launcher import start_job
+        from nature_downloader.task_board import ImportDialog
+        dialog = ImportDialog(self.w)
+        self.assertTrue(dialog.lookup_titles.isChecked())
+        for flag in ("--lookup-titles", "--no-lookup-titles"):
+            start_job(self.center.home, self.center.home/"refs.txt", lookup_titles=dialog.lookup_titles.isChecked())
+            self.assertIn(flag, self.spawn.call_args.args[0])
+            dialog.lookup_titles.toggle()
+
     def test_job_board_filters_launch_and_follow_live_task(self):
         from nature_downloader.jobs import prepare, snapshot
         root = self.center.home/"demo"

@@ -89,7 +89,7 @@ def _line(line):
     ref = (match[1] or match[2]) if match else ""
     body = line[match.end():] if match else line
     body = re.sub(r'^(?:[-*•]\s+|\[[^\]]+\]\s*(?=\(\d{4}\)))', '', body)
-    citation = re.fullmatch(r"\((\d{4})\)\s+(.+?)\s+—\s+(.+?)\s+·\s+(.+?)(?:\s+·\s+(.+))?", body)
+    citation = re.fullmatch(r"[(（](\d{4})[)）]\s*(.+?)\s+—\s+(.+?)\s+·\s+(.+?)(?:\s+·\s+(.+))?", body)
     if citation:
         return dict(ref=ref, year=citation[1], title=citation[2], author=citation[3],
                     journal=citation[4], text=citation[5] or citation[2])
@@ -159,11 +159,17 @@ def records(source):
                 yield _columns(dict(fields, ref=match[1]))
     else:
         text = text.replace(r"https\:", "https:").replace(r"\.", ".")
+        # A grouped reference export labels each list with the citing paper's DOI.
+        # Drop only complete headers immediately before a new numbered list.
+        text = re.sub(r"(?m)^.+ et al\. \(\d{4}\)\s*·\s*\d+ 条[^\n]*\n[^\n]+\n"
+                      r"[^\n]+·[ \t]+https://doi\.org/10\.\d{4,9}/\S+\s*(?=\[1\] )", "", text)
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         numbered = sum(bool(NUMBER.match(line)) for line in lines) > 1
         pending = ""
         for line in lines:
-            if pending and numbered and not NUMBER.match(line) and not URL.search(pending) and not DOI.search(pending):
+            if (pending and numbered and NUMBER.match(pending) and not NUMBER.match(line)
+                    and not re.match(r"[(（]\d{4}[)）]", line)
+                    and not URL.search(pending) and not DOI.search(pending)):
                 pending += " " + line
                 continue
             if pending:
@@ -329,7 +335,7 @@ def _assign(row, pub, url):
 
 def _complete(rows, inputs, directory, downloads, online):
     from .trusted_pdf import thesis_record
-    from .identifiers import (Evidence, TitleLookup, history_evidence, history_index, normalized,
+    from .identifiers import (Evidence, TitleLookup, citation_fields, history_evidence, history_index, normalized,
                               pdf_evidence, searchable)
 
     missing = [(row, rec) for row, rec in zip(rows, inputs)
@@ -337,6 +343,14 @@ def _complete(rows, inputs, directory, downloads, online):
                and not rec.get("doi") and not rec.get("arxiv")
                and (not rec.get("url") or row.get("code") != "missing")
                and searchable(rec.get("title", ""))]
+    for row, rec in missing:
+        if not any(rec.get(k) for k in ("author", "year", "journal")):
+            fields = citation_fields(rec["title"])
+            if fields.get("title") and searchable(fields["title"]):
+                rec.update(fields)
+                row.update(title=fields["title"], journal=fields["journal"])
+            elif fields:
+                rec["unparsed_citation"] = True
     history = history_index(downloads, {normalized(r["title"]) for r, _ in missing})
     lookup = TitleLookup() if online else None
     versions = set()
@@ -346,7 +360,7 @@ def _complete(rows, inputs, directory, downloads, online):
             evidence = Evidence(thesis, "MIT DSpace")
         if not evidence:
             evidence = history_evidence(history[normalized(row["title"])], rec)
-        if not evidence and lookup:
+        if not evidence and lookup and not rec.get("unparsed_citation"):
             evidence = lookup.search(rec)
         if not evidence:
             continue

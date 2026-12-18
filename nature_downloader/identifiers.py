@@ -29,6 +29,47 @@ def searchable(title):
             and not re.search(r"(?i)https?:|www\.|@|\\|[?#=](?=\S)|^/|[\x00-\x1f]|10\.\d{4,}/", title))
 
 
+def citation_fields(text):
+    """Split common journal references. Never use a volume/page string as a title."""
+    year = r"\(((?:18|19|20)\d{2})[a-z]?\)"
+    byline = re.match(r"(?:[A-Z]\.|[^.,]{2,35}, [A-Z]\.|[^,]+ [A-Z]+ \(\d{4}[a-z]?\))", text)
+    if not re.search(year, text):
+        if (byline and ", " in text) or text.count(". ") >= 2 or (len(text) > 250 and ". " in text):
+            return dict(unparsed_citation=True)
+        return {}
+    # Author AB, Other CD (2020a) Article title. Journal 12(3):45–56
+    dated = re.fullmatch(r"([^\d]+?)\s+" + year + r"\s+(.+?)\.\s+(.+)", text)
+    if dated:
+        authors, date, title, tail = dated.groups()
+        journal = re.split(r"\s+\d+[:(,]", tail, 1)[0]
+        if journal != tail and not tail.startswith("In:"):
+            return dict(author=authors.split(",")[0], year=date, title=title, journal=journal)
+        return dict(unparsed_citation=True)
+    # A. Author, B. Other, Article title, Journal 12 (3) (2020) 45.
+    numbered = re.fullmatch(r"(.+), ([^,]+?) \d+(?: \([^)]+\))? " + year + r" .+", text)
+    if numbered:
+        head, journal, date = numbered.groups()
+        parts = head.split(", ")
+        for i, part in enumerate(parts):
+            if not re.match(r"[A-Z]\.|et al\.$", part):
+                if i:
+                    return dict(author=parts[0], year=date, title=", ".join(parts[i:]), journal=journal)
+                break
+    end = re.fullmatch(r"(.+) \d+(?:\([^)]*\))?, [^,]+ " + year + r"\.?", text)
+    if end:
+        head, date = end.groups()
+        # Initials first with a quoted title, or surname first with a period separator.
+        parts = (re.fullmatch(r'(.+?), [“"](.+?)[,.]?[”"],? (.+)', head)
+                 or re.fullmatch(r"([^.,]+, [A-Z]\..*?)(?<=\.) (?!& |[A-Z]\.|et al\.)(.+?)\. (.+)", head))
+        if parts:
+            authors, title, journal = parts.groups()
+            first = re.split(r",| and ", authors, 1)[0]
+            return dict(author=first, year=date, title=title, journal=journal)
+    if byline or end or numbered:
+        return dict(unparsed_citation=True)
+    return {}
+
+
 _STAMP = re.compile(r"\barXiv:\s*(\S+v[1-9]\d*)\s+(?:\[[^]]{1,40}\]\s+)?"
                     r"\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\b", re.I)
 _DOI = re.compile(r"(?:\bdoi\s*:\s*|digital object identi\s*fier\s+|https?://(?:dx\.)?doi\.org/)"
@@ -106,7 +147,7 @@ def _venue(value):
 
 
 def _year(record):
-    match = re.search(r"\b(?:19|20)\d\d\b", str(record.get("year", "")))
+    match = re.search(r"\b(?:18|19|20)\d\d\b", str(record.get("year", "")))
     return match[0] if match else ""
 
 
@@ -136,10 +177,20 @@ def history_evidence(hits, record):
         return Evidence("", "历史下载", "历史中存在多个同名入口，请核对")
 
 
+def _journal_matches(wanted, actual):
+    if wanted.replace(".", "") == actual.replace(".", ""):
+        return True
+    # Only expand explicit abbreviations with accompanying whole words.
+    words, other = wanted.split(), actual.split()
+    return (len(words) == len(other) and any(a == b for a, b in zip(words, other))
+            and all(a == b or (a.endswith(".") and len(a) >= 4 and b.startswith(a[:-1]))
+                    for a, b in zip(words, other)))
+
+
 def _crossref(items, record):
     year, venue = _year(record), _venue(record.get("journal", ""))
     author = normalized(record.get("author", ""))
-    choices = {}
+    choices, candidates = {}, {}
     for item in items:
         if not isinstance(item, dict) or item.get("type") not in {"journal-article", "proceedings-article"}:
             continue
@@ -155,14 +206,19 @@ def _crossref(items, record):
                   for v in item.get(k) or []}
         authors = item.get("author") or [{}]
         family = normalized(str(authors[0].get("family") or ""))
-        if (year and year not in years or venue and venue not in venues
+        if (year and year not in years
                 or author and (not family or not re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", author))):
+            continue
+        if venue and not any(_journal_matches(venue, v) for v in venues):
+            candidates[doi] = "https://doi.org/" + doi
             continue
         choices[doi] = "https://doi.org/" + doi
     if len(choices) == 1:
         return Evidence(next(iter(choices.values())), "Crossref · 题名匹配")
     if choices:
         return Evidence("", "Crossref", "多个 DOI 同时匹配，请核对")
+    if len(candidates) == 1:
+        return Evidence(next(iter(candidates.values())), "Crossref", "同题名候选的刊名未能核实，请核对")
 
 
 def _arxiv(entries, record):

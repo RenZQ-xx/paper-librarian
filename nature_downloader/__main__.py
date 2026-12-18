@@ -122,7 +122,8 @@ def main(*, agent: bool = False) -> int:
     if agent:
         parser.add_argument("--permissions", action="store_true", help="打开科大共享平台的桌面权限中心")
         parser.add_argument("--plan-only", action="store_true", help="仅生成任务计划，不打开浏览器")
-        parser.add_argument("--lookup-titles", action="store_true", help="向 Crossref 或 arXiv 查询尚缺入口的公开题名")
+        parser.add_argument("--lookup-titles", action=argparse.BooleanOptionalAction,
+                            help="新建跨平台任务默认向 Crossref 或 arXiv 查询缺入口的公开题名，未公开清单请用 --no-lookup-titles")
         parser.add_argument("--lookup-index", action="store_true", help="向 Semantic Scholar 查询未匹配的公开论文 ID")
         parser.add_argument("--per-article", action="store_true", help="恢复逐篇预检，忽略平台放行记录")
         parser.add_argument("--refresh-auth", action="store_true", help="同时复核公开平台代表页")
@@ -167,8 +168,8 @@ def main(*, agent: bool = False) -> int:
             parser.error("--download-workers 和 --no-tail-parallel 仅用于跨平台下载任务")
         if args.auth_workers is not None and not args.multi:
             parser.error("--auth-workers 仅用于 --multi")
-        if args.lookup_titles and (not args.multi or args.per_article or args.preflight_only):
-            parser.error("--lookup-titles 仅适用于跨平台任务规划")
+        if args.lookup_titles is not None and (not args.multi or args.per_article or args.preflight_only):
+            parser.error("--lookup-titles 和 --no-lookup-titles 仅适用于跨平台任务规划")
         if (args.plan_only or args.lookup_index) and not args.multi:
             parser.error("--plan-only 和 --lookup-index 仅用于 --multi")
         if args.sso_workers > 1 and not args.reauthenticate:
@@ -208,6 +209,8 @@ def main(*, agent: bool = False) -> int:
                 parser.error("--input-file 与单篇 URL 不能同时使用")
             if args.multi:
                 planned = not (args.per_article or args.preflight_only)
+                if args.lookup_titles is None:
+                    args.lookup_titles = planned
                 if planned and args.output_dir.resolve() == DOWNLOADS.resolve():
                     from datetime import datetime
                     from secrets import token_hex
