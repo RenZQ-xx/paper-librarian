@@ -42,6 +42,9 @@ def _ieee_doi(page, metadata):
 
 
 def article_doi(page,article):
+    if article.publisher == "MDPI":
+        from .mdpi import metadata
+        return metadata(page)[0]
     if article.publisher == ROYAL:
         from .royal import page_doi
         return page_doi(page)

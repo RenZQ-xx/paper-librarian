@@ -148,7 +148,10 @@ def wait_for_pdf_response(
             denial = response
         elif mitigation == "challenge" and source is None:
             challenge = response
-        elif publisher == "ScienceDirect" and status >= 400:
+        elif publisher == "MDPI" and status == 428:
+            failure = TaskError("MDPI 下载前置条件未满足（HTTP 428），未收到 PDF。")
+            failure.code = "mdpi_precondition"
+        elif publisher in {"ScienceDirect", "MDPI"} and status >= 400:
             # An explicit HTTP failure is not a silent reader timeout.
             denial = response
         elif asset and status in {200, 206} and mime == "application/pdf" and source is None:

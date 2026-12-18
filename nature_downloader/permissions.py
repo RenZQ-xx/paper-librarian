@@ -16,7 +16,7 @@ from .ustc import BROWSER_ONLY, SHARED_BROWSER, EXTENDED_SHARED
 
 HOME = PERMISSIONS
 FRESH = 30 * 60
-PUBLIC = {trusted_pdf.PUBLISHER, "arXiv", "RFC Editor", "Quantum", "LMU edoc", "UvA-DARE"}
+PUBLIC = {"MDPI", trusted_pdf.PUBLISHER, "arXiv", "RFC Editor", "Quantum", "LMU edoc", "UvA-DARE"}
 SHAREABLE = SHARED_BROWSER | EXTENDED_SHARED
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf8"))
 GOOD = {"login", "available"}

@@ -26,6 +26,9 @@ class Document:
 
     @property
     def canonical(self):
+        # Keep explicit archive links usable once a publisher gets a native route.
+        if self.doi.startswith("10.3390/"):
+            return self.url
         return "https://doi.org/" + self.doi if self.doi else self.url
 
     def verify(self, data):
@@ -78,6 +81,12 @@ DOCUMENTS = (
         18, "10.3390/mi14061207", ("https://pmc.ncbi.nlm.nih.gov/articles/PMC10303354/",),
     ),
 )
+
+
+def legacy_archive(url):
+    """Old Trusted PDF jobs stored the DOI instead of the versioned PMC URL."""
+    return next((doc.url for doc in DOCUMENTS if doc.doi.startswith("10.3390/")
+                 and url.casefold() == "https://doi.org/" + doc.doi), None)
 
 
 def lookup(url):

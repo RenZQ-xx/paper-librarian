@@ -124,6 +124,11 @@
     "url": "https://physicstoday.aip.org/features/cavity-quantum-electrodynamics",
     "role": "representative"
   },
+  "MDPI": {
+    "journal": "Entropy",
+    "url": "https://doi.org/10.3390/e18060216",
+    "role": "representative"
+  },
   "Trusted PDF": {
     "journal": "Computer Science Research Notes",
     "url": "https://doi.org/10.24132/csrn.2025-a53",

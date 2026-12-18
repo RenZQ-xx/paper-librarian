@@ -17,6 +17,11 @@ def reusable_items(prior: dict,urls: list[str],output_dir: Path) -> dict[int,dic
     if not isinstance(records,list):return {}
     previous={r['url'].casefold():r for r in records if isinstance(r,dict) and isinstance(r.get('url'),str)
               and r.get('status')=='ok' and isinstance(r.get('metrics'),dict)}
+    if prior.get("publisher") == "Trusted PDF":
+        from .trusted_pdf import legacy_archive
+        for old, record in list(previous.items()):
+            if target := legacy_archive(old):
+                previous.setdefault(target.casefold(), record)
     result={};root=output_dir.resolve()
     for index,url in enumerate(urls,1):
         item=previous.get(url.casefold())

@@ -13,7 +13,7 @@ from .resolver import TaskError
 
 STATES = {"pending":"待处理", "ready":"待下载", "running":"下载中", "checking":"认证中",
           "ok":"已下载", "held":"已搁置", "duplicate":"重复", "needs_action":"待补办", "error":"失败"}
-REASONS = {**REASONS, "accepted_no_pdf":"已接收，当前页面未提供正式 PDF", "verification_network_error":"验证服务连接失败，可稍后重试", "quantum_unreachable":"Quantum 连续连接失败，暂缓访问", "pdf_control_blocked":"页面遮挡了 PDF 按钮", "legacy_unconfirmed":"旧版 DOI 未确认指向 IOPscience", "rate_limited":"平台限流", "access_denied":"平台拒绝访问",
+REASONS = {**REASONS, "mdpi_precondition":"MDPI 下载前置条件未满足（HTTP 428），请复查", "accepted_no_pdf":"已接收，当前页面未提供正式 PDF", "verification_network_error":"验证服务连接失败，可稍后重试", "quantum_unreachable":"Quantum 连续连接失败，暂缓访问", "pdf_control_blocked":"页面遮挡了 PDF 按钮", "legacy_unconfirmed":"旧版 DOI 未确认指向 IOPscience", "rate_limited":"平台限流", "access_denied":"平台拒绝访问",
            "pdf_response_timeout":"阅读器等待 PDF 超时", "gateway_error":"出版社网页网关暂时异常",
            "browser_verification_required":"需网站验证", "authentication_required":"需机构登录",
            "browser_error":"浏览器交互中断", "unsupported_url":"未识别论文入口",
@@ -167,6 +167,9 @@ def prepare(source, root, center, *, resume=False, lookup=False, lookup_titles=F
                 raise TaskError("任务清单编号已变化。")
             if r["status"] in {"held", "duplicate"}:
                 continue
+            if r["publisher"] == "Trusted PDF":
+                from .trusted_pdf import legacy_archive
+                r["url"] = legacy_archive(r["url"]) or r["url"]
             pub, url = route(r["url"])
             part = 1 if manifest["version"] == 2 or pub == "APS" else 1 + counts[pub] // MAX_NON_APS_BATCH_SIZE
             if (pub, url, part, "pending") != (r["publisher"], r["url"], r["part"], r["status"]):

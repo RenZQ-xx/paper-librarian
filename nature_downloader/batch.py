@@ -171,7 +171,7 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
         doi_from_input=sciencedirect_input_doi if publisher=="ScienceDirect" else generic_input_doi if publisher in EXTENDED_PUBLISHERS else input_doi
         routes = route_type(output_dir / "article-routes.json")
         launch_started = monotonic()
-        native = publisher in {"Optica Publishing Group","ScienceDirect","Oxford Academic","IEEE Xplore",
+        native = publisher in {"MDPI","Optica Publishing Group","ScienceDirect","Oxford Academic","IEEE Xplore",
                                "Springer Nature Link","Nature","Wiley Online Library","AIP Publishing","ACM Digital Library"}
         if context is not None and publisher == "APS":
             native = True

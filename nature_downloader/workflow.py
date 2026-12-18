@@ -13,13 +13,14 @@ from .gated_archives import NaistAdapter, PhysicsTodayAdapter
 from .aip import AIPAdapter
 from .arxiv import ArxivAdapter
 from . import royal
-from .resolver import ROYAL
+from .resolver import ROYAL, MDPI, mdpi_page
 from .aps import APSAdapter
 from .auth import AuthenticationRequired, wait_for_access
 from .browser import visit
 from .downloader import download_pdf
 from .ieee import IEEEAdapter, ieee_institution_login_url
 from .iopscience import IOPscienceAdapter, iop_institution_login_url
+from .mdpi import MDPIAdapter
 from .nature import NatureAdapter
 from .optica import OpticaAdapter
 from .optica_routes import public_url as optica_public_url
@@ -48,6 +49,7 @@ ADAPTERS = {
     PHYSICS_TODAY: PhysicsTodayAdapter(),
     **{name: ArchiveAdapter() for name in (LMU, RFC, RINTON, UVA)},
     **{name: JournalDOIAdapter() for name in (TF, WS)},
+    "MDPI": MDPIAdapter(),
     "Nature": NatureAdapter(),
     "Springer Nature Link": SpringerAdapter(),
     "APS": APSAdapter(),
@@ -140,6 +142,10 @@ def process_article(
         log.info("解析｜打开论文或跟随 DOI 重定向。")
         with measure(metrics, "navigation_seconds"):
             visit(page, url, verification_timeout=auth_timeout)
+        if publisher == MDPI:
+            requested, landed = mdpi_page(url), mdpi_page(page.url)
+            if not landed or (requested and requested != landed):
+                raise TaskError("MDPI 文章路径与请求不一致。")
         requested_arxiv = arxiv_id(url)
         if requested_arxiv:
             landed_arxiv = arxiv_id(page.url)
@@ -226,6 +232,23 @@ def process_article(
                 if auth_timeout is None:
                     raise
                 log.info("权限｜PDF 阅读器要求机构登录，暂停下载。")
+            except TaskError as exc:
+                if publisher != MDPI or exc.code != "mdpi_precondition" or not article_doi:
+                    raise
+                # No retry against the publisher. Only accept a separately verified open version of record.
+                from .pmc import open_entry
+                asset = trusted_pdf.legacy_archive("https://doi.org/" + article_doi)
+                if not asset:
+                    entry = open_entry(article_doi)
+                    if not entry:
+                        raise
+                    asset = entry[1]
+                log.info("MDPI｜HTTP 428，核验 PubMed Central 的公开正式版。")
+                result = trusted_pdf.deliver(page, asset, output_dir, article_doi, metrics, False, None)
+                if metrics is not None:
+                    metrics.update(article_url=article.url, publisher_http_status=428)
+                keep = not owns_page and getattr(page, "_paper_continue", False) is True
+                return result
 
         if check_only and defer_login:
             raise AuthenticationRequired("固定样本要求登录，先检查本批论文是否需要认证。")

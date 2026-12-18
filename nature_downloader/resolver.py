@@ -54,6 +54,20 @@ WILEY_ARTICLE_PATH = re.compile(
     re.IGNORECASE,
 )
 WILEY_BOOK_PATH = re.compile(r"/(?:doi/)?book/(10\.1002/\d{13})/?", re.I)
+MDPI = "MDPI"
+MDPI_HOSTS = {"www.mdpi.com", "mdpi.com"}
+# Journal codes vary. Older registrations also include an ISSN or a volume path.
+MDPI_DOI = re.compile(r"10\.3390/(?:[a-z][a-z0-9.-]{0,64}\d[a-z0-9.-]{1,32}|"
+                      r"\d{4}-\d{3}[\dx])(?:/[a-z0-9][a-z0-9.-]{0,63}){0,5}", re.I | re.ASCII)
+MDPI_PATH = re.compile(r"/(\d{4}-\d{3}[\dX]/\d{1,5}/(?:\d{1,5}|[sS]\d{1,4})/[a-zA-Z]?\d{1,9})"
+                       r"(?:/htm|/pdf)?/?", re.I | re.ASCII)
+
+
+def mdpi_page(url):
+    match = MDPI_PATH.fullmatch(publisher_path(url, MDPI_HOSTS) or "")
+    return "https://www.mdpi.com/" + match[1].upper() if match else None
+
+
 RINTON = "Rinton Press"
 ROYAL = "Royal Society"
 LMU = "LMU edoc"
@@ -70,6 +84,7 @@ PT_FEATURES = {
 }
 ADDITIONAL_PROFILES = {
     trusted_pdf.PUBLISHER: "trusted_pdf_profile",
+    MDPI: "mdpi_profile",
     ROYAL: "royalsociety_profile",
     NAIST: "naist_profile",
     PHYSICS_TODAY: "physicstoday_profile",
@@ -78,6 +93,7 @@ ADDITIONAL_PROFILES = {
 }
 RINTON_KEY = r"qic[1-9]\d*\.\d+(?:-\d+){1,2}"
 NEW_DOIS = {
+    MDPI: MDPI_DOI,
     ROYAL: re.compile(r"10\.1098/(?:rspa|rspb|rsta|rstb|rspl|rstl|rsnr|rsif|rsfs|rsos|rsob|rsbm|rsbl|rscl|notrs|biogr)\.(?:\d{4}\.)?\d{3,8}", re.I),
     RINTON: re.compile(rf"10\.26421/{RINTON_KEY}", re.I),
     LMU: re.compile(r"10\.5282/edoc\.[1-9]\d*", re.I),
@@ -136,7 +152,7 @@ def legacy_article_doi(url: str) -> str | None:
     if parts.netloc.lower() not in DOI_HOSTS:
         return None
     doi = unquote(parts.path).strip("/").casefold()
-    if (NEW_DOIS[ROYAL].fullmatch(doi) or doi in PT_FEATURES or BELL_LABS_DOI.fullmatch(doi) or IOP_ARCHIVE_DOI.fullmatch(doi)
+    if (MDPI_DOI.fullmatch(doi) or NEW_DOIS[ROYAL].fullmatch(doi) or doi in PT_FEATURES or BELL_LABS_DOI.fullmatch(doi) or IOP_ARCHIVE_DOI.fullmatch(doi)
             or SPRINGER_LEGACY_ARTICLE.fullmatch(doi) or doi.startswith(("10.1116/", "10.1109/"))
             or re.fullmatch(r"10\.1016/[0-9]{4}-[0-9x]{4}\([0-9]{2}\)[0-9]{5}-[0-9x]", doi)):
         return doi
@@ -459,6 +475,8 @@ def _legacy_aas_destination(url: str, doi_path: str) -> str:
 
 
 def browser_publisher(url: str) -> str | None:
+    if mdpi_page(url):
+        return MDPI
     if trusted_pdf.lookup(url):
         return trusted_pdf.PUBLISHER
     extra = additional_page(url)
@@ -569,6 +587,8 @@ def resolve_input(value: str) -> str:
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"}:
             raise ValueError
+        if landing := mdpi_page(urlunsplit(("https", parts.netloc, parts.path, "", ""))):
+            return landing
         if document := trusted_pdf.lookup(value):
             return document.canonical
         host = parts.netloc.lower()
@@ -610,6 +630,8 @@ def resolve_input(value: str) -> str:
 
 
 def identify_article(url: str) -> Article:
+    if landing := mdpi_page(url):
+        return Article("mdpi-" + landing.split("/", 3)[3].replace("/", "-"), landing, MDPI)
     if document := trusted_pdf.lookup(url):
         return Article(document.key, document.canonical, trusted_pdf.PUBLISHER)
     extra = additional_page(url)
