@@ -5,6 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import BrowserContext, Page
 
+from . import trusted_pdf
 from .access import Access, detect_access
 from .collections_pdf import ArchiveAdapter, JournalDOIAdapter
 from .resolver import LMU, NAIST, PHYSICS_TODAY, RFC, RINTON, TF, UVA, WS
@@ -101,6 +102,12 @@ def process_article(
     keep = False
     try:
         publisher = browser_publisher(url)
+        if publisher == trusted_pdf.PUBLISHER:
+            if reauthenticate:
+                raise TaskError("可信 PDF 入口不使用机构登录。")
+            result = trusted_pdf.deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready)
+            keep = bool(result and not owns_page and getattr(page, "_paper_continue", False) is True)
+            return result
         if publisher == ROYAL and not reauthenticate:
             doi = royal.requested_doi(url)
             if doi and expected_doi and doi != expected_doi.casefold():

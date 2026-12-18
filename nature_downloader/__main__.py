@@ -15,6 +15,7 @@ from .article_routes import input_doi
 from .paths import DOWNLOADS
 from .browser import AccessStopped, BrowserVerificationRequired, RateLimited, browser_session
 from .pmc import download_open_archive
+from . import trusted_pdf
 from .resolver import ADDITIONAL_PROFILES, ROYAL, TaskError, browser_publisher, resolve_input
 from .workflow import process_article
 
@@ -70,7 +71,7 @@ def run_agent(url: str, output_dir: Path, auth_timeout: float | None) -> int:
         manual_resume = console.confirmed if console is not None else lambda: False
         try:
             with browser_session(publisher=publisher) as context:
-                if publisher in {ROYAL, "arXiv"}:
+                if publisher in {ROYAL, "arXiv", trusted_pdf.PUBLISHER}:
                     path = process_article(context, url, output_dir, manual_resume, auth_timeout,
                                            metrics=metrics, expected_doi=input_doi(url))
                 elif publisher in ADDITIONAL_PROFILES or publisher in {"中国光学期刊网", "Quantum Information & Computation", "ACM Digital Library", "Springer Nature Link"}:

@@ -70,7 +70,7 @@ def request_pdf(
                                  response_host=urlsplit(url).hostname,
                                  retry_after=response.headers.get("retry-after"))
                     if max_redirects == 0 and 300 <= response.status < 400:
-                        raise TaskError("arXiv PDF 入口发生重定向，无法确认请求版本。")
+                        raise TaskError("PDF 入口发生重定向，无法确认请求版本。")
                     data = response.body()
                     record.update(status="ok", bytes=len(data))
                     return data

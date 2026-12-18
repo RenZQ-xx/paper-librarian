@@ -4,6 +4,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from . import trusted_pdf
+
 
 class TaskError(Exception):
     """A failure that can be displayed without exposing authentication URLs."""
@@ -67,6 +69,7 @@ PT_FEATURES = {
     "10.1063/1.881356": "optical-processes-in-microcavities",
 }
 ADDITIONAL_PROFILES = {
+    trusted_pdf.PUBLISHER: "trusted_pdf_profile",
     ROYAL: "royalsociety_profile",
     NAIST: "naist_profile",
     PHYSICS_TODAY: "physicstoday_profile",
@@ -456,6 +459,8 @@ def _legacy_aas_destination(url: str, doi_path: str) -> str:
 
 
 def browser_publisher(url: str) -> str | None:
+    if trusted_pdf.lookup(url):
+        return trusted_pdf.PUBLISHER
     extra = additional_page(url)
     if extra:
         return extra[0]
@@ -564,6 +569,8 @@ def resolve_input(value: str) -> str:
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"}:
             raise ValueError
+        if document := trusted_pdf.lookup(value):
+            return document.canonical
         host = parts.netloc.lower()
         # Canonicalize before grouping and caching so that the DOI check still
         # compares the actual landing page with exactly one expected DOI.
@@ -590,6 +597,8 @@ def resolve_input(value: str) -> str:
                 return _legacy_aas_destination(url, parts.path)
             return url
         url = urlunsplit(("https", parts.netloc, parts.path, parts.query, ""))
+        if trusted_pdf.lookup(url):
+            raise ValueError
         if (identifier := arxiv_id(url)) is not None:
             return f"https://arxiv.org/abs/{identifier}"
         if parts.netloc.lower() == "link.aps.org" and APS_REDIRECT_PATH.fullmatch(parts.path):
@@ -601,6 +610,8 @@ def resolve_input(value: str) -> str:
 
 
 def identify_article(url: str) -> Article:
+    if document := trusted_pdf.lookup(url):
+        return Article(document.key, document.canonical, trusted_pdf.PUBLISHER)
     extra = additional_page(url)
     if extra:
         publisher, identifier = extra

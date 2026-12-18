@@ -181,7 +181,11 @@ def _trim(value):
 
 
 def _public(value):
+    from .trusted_pdf import lookup
     parts = urlsplit(value)
+    if ((parts.query or parts.fragment) and parts.netloc.lower() not in DOI_HOSTS
+            and lookup(urlunsplit(("https", parts.netloc, parts.path, "", "")))):
+        return ""
     if not parts.hostname or parts.username or parts.password:
         return ""
     if parts.netloc.lower() == "opg.optica.org" and parts.query:
@@ -219,6 +223,16 @@ def _candidates(record):
             dois.append(url.split("/", 3)[-1].split("?")[0].split("#")[0])
     if len({d.casefold() for d in dois}) > 1:
         return [], "ambiguous"
+    if dois:
+        from .trusted_pdf import lookup
+        for url in urls:
+            try:
+                trusted = lookup(url)
+            except ValueError:
+                continue
+            if trusted and trusted.doi != dois[0].casefold():
+                # Do not let an unrelated direct file replace an explicit DOI.
+                return [], "ambiguous"
     values = ["https://doi.org/"+d for d in dois] + urls
     for val in [record.get("arxiv", ""), record.get("url",""), plain.strip(), *ARXIV.findall(plain)]:
         if ARXIV_ID.fullmatch(val):
@@ -314,7 +328,8 @@ def _assign(row, pub, url):
 
 
 def _complete(rows, inputs, directory, downloads, online):
-    from .identifiers import (TitleLookup, history_evidence, history_index, normalized,
+    from .trusted_pdf import thesis_record
+    from .identifiers import (Evidence, TitleLookup, history_evidence, history_index, normalized,
                               pdf_evidence, searchable)
 
     missing = [(row, rec) for row, rec in zip(rows, inputs)
@@ -327,6 +342,8 @@ def _complete(rows, inputs, directory, downloads, online):
     versions = set()
     for row, rec in missing:
         evidence = pdf_evidence(directory, rec)
+        if not evidence and (thesis := thesis_record(rec)):
+            evidence = Evidence(thesis, "MIT DSpace", "学位论文记录已定位，获取文件可能需要人机验证")
         if not evidence:
             evidence = history_evidence(history[normalized(row["title"])], rec)
         if not evidence and lookup:

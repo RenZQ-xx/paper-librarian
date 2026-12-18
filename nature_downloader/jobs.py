@@ -40,7 +40,7 @@ def _reason(row):
         return f"历史版 {row['arxiv_version']} · 新版已撤回"
     if row.get("status") == "ok" and row.get("version") == "published":
         source = {"caltech_authors": "CaltechAUTHORS", "pubmed_central": "PubMed Central",
-                  "royal_society": "Royal Society"}.get(row.get("source"), "期刊")
+                  "royal_society": "Royal Society"}.get(row.get("source"), row.get("source") or "期刊")
         return f"{source} · 正式版"
     if row.get("fallback_url") and row["status"] == "ok":
         return "arXiv 作者版 · 已核对期刊 DOI"

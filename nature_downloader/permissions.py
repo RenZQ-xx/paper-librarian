@@ -8,6 +8,7 @@ import sqlite3
 from time import time
 from urllib.parse import urlsplit
 
+from . import trusted_pdf
 from .article_routes import BATCH_PUBLISHERS
 from .paths import DOWNLOADS, PERMISSIONS
 from .resolver import TaskError, browser_publisher
@@ -15,7 +16,7 @@ from .ustc import BROWSER_ONLY, SHARED_BROWSER, EXTENDED_SHARED
 
 HOME = PERMISSIONS
 FRESH = 30 * 60
-PUBLIC = {"arXiv", "RFC Editor", "Quantum", "LMU edoc", "UvA-DARE"}
+PUBLIC = {trusted_pdf.PUBLISHER, "arXiv", "RFC Editor", "Quantum", "LMU edoc", "UvA-DARE"}
 SHAREABLE = SHARED_BROWSER | EXTENDED_SHARED
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf8"))
 GOOD = {"login", "available"}
