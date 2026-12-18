@@ -343,7 +343,7 @@ def _complete(rows, inputs, directory, downloads, online):
     for row, rec in missing:
         evidence = pdf_evidence(directory, rec)
         if not evidence and (thesis := thesis_record(rec)):
-            evidence = Evidence(thesis, "MIT DSpace", "学位论文记录已定位，获取文件可能需要人机验证")
+            evidence = Evidence(thesis, "MIT DSpace")
         if not evidence:
             evidence = history_evidence(history[normalized(row["title"])], rec)
         if not evidence and lookup:
@@ -369,6 +369,21 @@ def _complete(rows, inputs, directory, downloads, online):
         row.pop("code", None)
         row["match"] = "自动补全 · " + evidence.source
         if pub == "arXiv":
+            versions.add(re.sub(r"v\d+$", "", url))
+
+    # An arXiv bibliography may carry the later proceedings DOI. Keep it for
+    # attribution, and only use a verified arXiv edition for an explicit arXiv row.
+    from .arxiv import bibliography_version
+    for row, rec in zip(rows, inputs):
+        if row.get("code") != "unsupported":
+            continue
+        replacement = bibliography_version(rec, row["url"], directory)
+        if replacement:
+            pub, url = route(replacement.url)
+            row.update(original_url=row["url"], identifier_source=replacement.source,
+                       match="自动补全 · " + replacement.source)
+            row.pop("code")
+            _assign(row, pub, url)
             versions.add(re.sub(r"v\d+$", "", url))
 
     # A new versioned record can share its base ID with a different title.

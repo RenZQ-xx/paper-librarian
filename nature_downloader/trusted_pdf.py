@@ -55,6 +55,16 @@ def _text(value):
     return re.sub(r"\s+", "", re.sub(r"[‐‑‒–—]", "-", value))
 
 
+MIT_THESIS = Document(
+    "mit-1721.1-38960", "MIT DSpace",
+    "https://dspace.mit.edu/bitstreams/93cfb26a-8a74-4eb8-973f-c83bb99fb039/download",
+    "85c35d249132840b3ca87d3bf52f7e3bca01dcd526fffcd0ebbdcd4bcf35fefd",
+    "Adaptive Protocols for the Quantum Depolarizing Channel", 85,
+    aliases=("https://dspace.mit.edu/entities/publication/76e32bcc-9d7b-45f7-bd9c-a4aaa4b49de5",
+             "https://hdl.handle.net/1721.1/38960", "https://dspace.mit.edu/handle/1721.1/38960"),
+)
+
+
 # Public archive records, never signed links. A changed object needs fresh review.
 DOCUMENTS = (
     Document(
@@ -80,6 +90,7 @@ DOCUMENTS = (
         "Optimal High-Dimensional Entanglement Concentration for Pure Bipartite Systems",
         18, "10.3390/mi14061207", ("https://pmc.ncbi.nlm.nih.gov/articles/PMC10303354/",),
     ),
+    MIT_THESIS,
 )
 
 
@@ -106,10 +117,10 @@ PMC_PATH = re.compile(r"https://pmc-oa-opendata\.s3\.amazonaws\.com/"
 
 
 def thesis_record(record):
-    # This repository can require human verification. Only suggest its public record.
+    # A thesis can have no DOI. Match all three fields before using a registered handle.
     if (record.get("year") == "2007" and record.get("journal", "").split(" (")[0].casefold() == "dspace@mit"
-            and _text(record["title"]) == _text("Adaptive Protocols for the Quantum Depolarizing Channel")):
-        return "https://dspace.mit.edu/entities/publication/76e32bcc-9d7b-45f7-bd9c-a4aaa4b49de5"
+            and _text(record["title"]) == _text(MIT_THESIS.title)):
+        return MIT_THESIS.aliases[0]
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -180,7 +191,46 @@ def _pmc_info(page, doc):
     return replace(doc, title=title, doi=doi), checksum[1]
 
 
-def deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready):
+def _local_thesis(doc):
+    """An optional, user-local copy of the checksum-pinned thesis, never a path from a CSV."""
+    from .paths import USER_HOME
+    path = USER_HOME / "data" / "trusted-pdf" / (doc.key + ".pdf")
+    try:
+        if not path.is_file() or path.stat().st_size > 32 * 1024**2:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return data if sha256(data).hexdigest() == doc.digest else None
+
+
+def _mit_thesis(page, doc, timeout, metrics):
+    from .browser import check_status
+    from .pdf_viewer import read_native_pdf_download
+    from .resolver import TaskError
+
+    record = doc.aliases[0]
+    response = page.goto(record, wait_until="domcontentloaded", timeout=45000)
+    if response is None or page.url != record:
+        raise TaskError("MIT DSpace 学位论文记录未确认。")
+    check_status(response.status, "打开 MIT DSpace 记录")
+    link = page.locator(f'a[href="{doc.url}"], a[href="{urlsplit(doc.url).path}"]').filter(visible=True)
+    if link.count() != 1 or _text(doc.title) not in _text(page.locator("h1").first.inner_text(timeout=5000)):
+        raise TaskError("MIT DSpace 的题名或公开下载入口与登记不符。")
+
+    def matches(url):
+        # MIT issues a temporary signed redirect. Never cache or log that URL.
+        target = urlsplit(url)
+        return url == doc.url or (
+            target.scheme == "https" and re.fullmatch(r"cf[0-9]{3}\.cdn\.4science\.cloud", target.netloc)
+            and target.path == "/4s-assetstore-prod--mit--dspace/1978560027583840694249528852828924262")
+
+    return read_native_pdf_download(
+        page, link, doc.source, matches_pdf=matches, matches_delivery=lambda u: u == doc.url,
+        verification_timeout=timeout, metrics=metrics, use_keyboard=False, timeout_ms=45000)
+
+
+def deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready, *, verification_timeout=None):
     from .downloader import request_pdf, save_pdf
     from .resolver import TaskError
 
@@ -199,7 +249,13 @@ def deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready):
         return None
     if on_ready:
         on_ready()
-    if urlsplit(doc.url).hostname == "naos-be.zcu.cz":
+    if doc == MIT_THESIS:
+        data = _local_thesis(doc)
+        if data is None:
+            data = _mit_thesis(page, doc, verification_timeout, metrics)
+        elif metrics is not None:
+            metrics.update(source="MIT DSpace (verified local copy)")
+    elif urlsplit(doc.url).hostname == "naos-be.zcu.cz":
         data = _archive_bytes(doc)
     else:
         data = request_pdf(page, doc.url, metrics=metrics, max_redirects=0)

@@ -146,15 +146,16 @@ def wait_for_pdf_response(
         if (status in {401, 429, 451} or (status == 403 and mitigation != "challenge")
                 or (status == 420 and publisher == "IEEE Xplore")):
             denial = response
-        elif (publisher == DGB and status in {202, 405}
-              and response.headers.get("x-amzn-waf-action") in {"captcha", "challenge"}):
+        elif (publisher in {DGB, "MIT DSpace"} and status in {202, 405}
+              and (response.headers.get("x-amzn-waf-action") in {"captcha", "challenge"}
+                   or (publisher == "MIT DSpace" and status == 405 and mime == "text/html"))):
             challenge = response
         elif mitigation == "challenge" and source is None:
             challenge = response
         elif publisher == "MDPI" and status == 428:
             failure = TaskError("MDPI 下载前置条件未满足（HTTP 428），未收到 PDF。")
             failure.code = "mdpi_precondition"
-        elif publisher in {"ScienceDirect", "MDPI", DGB} and status >= 400:
+        elif publisher in {"ScienceDirect", "MDPI", DGB, "MIT DSpace"} and status >= 400:
             # An explicit HTTP failure is not a silent reader timeout.
             denial = response
         elif asset and status in {200, 206} and mime == "application/pdf" and source is None:
@@ -224,8 +225,8 @@ def wait_for_pdf_response(
                 if metrics is not None:
                     metrics["pdf_verification_detected"] = True
                 if verification_timeout is None:
-                    if publisher == DGB:
-                        raise BrowserVerificationRequired("De Gruyter Brill PDF 页要求人工验证，已转入待补办。")
+                    if publisher in {DGB, "MIT DSpace"}:
+                        raise BrowserVerificationRequired(f"{publisher} PDF 页要求人工验证，已转入待补办。")
                     check_status(challenge.status, stage, cf_mitigated="challenge")
                 deadline = monotonic() + verification_timeout
                 waiting = True
@@ -244,10 +245,10 @@ def wait_for_pdf_response(
                          retry_after=denial.headers.get("retry-after"))
         if source is not None:
             return source
-        if challenge is not None and publisher == DGB:
+        if challenge is not None and publisher in {DGB, "MIT DSpace"}:
             if download_received is not None and download_received():
                 return None
-            raise BrowserVerificationRequired("De Gruyter Brill PDF 页验证未完成，已转入待补办。")
+            raise BrowserVerificationRequired(f"{publisher} PDF 页验证未完成，已转入待补办。")
         if challenge is not None:
             check_status(challenge.status, stage, cf_mitigated="challenge")
         if download_received is not None and download_received():

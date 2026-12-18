@@ -109,7 +109,8 @@ def process_article(
         if publisher == trusted_pdf.PUBLISHER:
             if reauthenticate:
                 raise TaskError("可信 PDF 入口不使用机构登录。")
-            result = trusted_pdf.deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready)
+            result = trusted_pdf.deliver(page, url, output_dir, expected_doi, metrics, check_only, on_ready,
+                                         verification_timeout=auth_timeout)
             keep = bool(result and not owns_page and getattr(page, "_paper_continue", False) is True)
             return result
         if publisher == DGB and not reauthenticate:

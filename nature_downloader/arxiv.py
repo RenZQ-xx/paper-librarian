@@ -8,6 +8,27 @@ from .access import Evidence
 from .resolver import ARXIV_VERSION, Article, TaskError, arxiv_id, arxiv_matches
 
 
+def bibliography_version(record, original_url, directory):
+    """Never substitute a preprint for a journal or a bare DOI request."""
+    from .identifiers import Evidence, normalized, pdf_evidence
+    if not re.fullmatch(r"arxiv(?:\s*:\s*.+)?", normalized(record.get("journal", ""))):
+        return None
+    if (not re.fullmatch(r"https://doi\.org/10\.\d{4,9}/[^?#\s]+", original_url)
+            or record.get("arxiv") or not record.get("title")):
+        return None
+    # Crossref gives the 2002 AMS chapter. The 2000 arXiv record has just v1.
+    if original_url.casefold() == "https://doi.org/10.1090/conm/305/05220":
+        version = "https://arxiv.org/abs/quant-ph/0003099v1"
+        if (normalized(record["title"]) != "improved two-party and multi-party purification protocols"
+                or record.get("year") not in ("", "2000", None)):
+            return None
+        local = pdf_evidence(directory, record)
+        if local and (local.review or local.url != version):
+            return None
+        return Evidence(version, "arXiv 版本核对 · AMS 出版版 DOI 已保留")
+    return None
+
+
 class ArxivWithdrawn(TaskError):
     code = "arxiv_withdrawn"
 
