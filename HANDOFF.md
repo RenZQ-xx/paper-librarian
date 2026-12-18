@@ -62,7 +62,7 @@ Windows 默认在 `%LOCALAPPDATA%\PaperLibrarian` 保存用户数据。共享浏
 | 平台 | 数量 | 证据与下一次验证 |
 |---|---:|---|
 | Optica | 26 | 一篇在预检通过后收到 HTTP 200 和正文中的 IP 高用量限制，余下 25 篇暂停。保留正文识别和仪表盘提示。不能据此推断学校登录过期，也不能据历史记录断言当前仍在限流。 |
-| IEEE Xplore | 12 | 一篇返回 404，连续三篇权限信号不明后暂停 8 篇。分开核对 DOI 最终落点和页面信号，没有明确限流证据。默认单页，尾段 2 或 3 页仅用于显式实验。 |
+| IEEE Xplore | 12 | 一篇返回 404，连续三篇权限信号不明后暂停 8 篇。分开核对 DOI 最终落点和页面信号，没有明确限流证据。这次历史实验采用单页。当前策略见下方实验约定。 |
 | Springer Nature Link | 3 | 其他订阅样本仍可读，保留单篇权益待核实的状态，继续同平台其他条目。 |
 | ScienceDirect、Wiley | 各 2 | 阅读器没有收到 PDF。先核对重定向、响应类型、下载事件和文件归属，再判断原因。 |
 | De Gruyter Brill | 1 | 需要站点人工验证。 |
@@ -77,7 +77,7 @@ Windows 默认在 `%LOCALAPPDATA%\PaperLibrarian` 保存用户数据。共享浏
 
 ### 后续实验约定
 
-- 暂缓进一步增加 APS 并行度、自动探测限流解除时间以及用预印本替代 Quantum 正式版。优先保留可解释的仪表盘状态。
+- APS 和 IEEE 清单自适应加页，共享全局 14 路上限，异常减速或暂停。可用 `--aps-pages 2 --ieee-tail-pages 1` 做历史配置对照。暂缓自动探测限流解除时间以及用预印本替代 Quantum 正式版。
 - 报告区分工作流首轮、独立补办与本地复用。新增实验用独立输出目录，历史结果只读。若更改重试策略，同时报告总耗时、成功数、人工干预和未尝试数。
 - 修改后先运行对应模块，再按 [完整回归步骤](CONTRIBUTING.md) 验证。重点用例见 [平台健康](tests/test_platform_health.py)、[并行下载](tests/test_parallel_download.py)、[Royal Society](tests/test_royal_withdrawal.py)、[科大授权](tests/test_ustc_consent.py) 和 [引文提取](tests/test_reference_pdf.py)。
 

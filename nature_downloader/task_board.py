@@ -225,22 +225,23 @@ class TaskBoard(QWidget):
         status.addLayout(load_row)
         self.load.hide()
         self.resources.hide()
-        self.tail = QCheckBox("动态分配空闲工作页（APS 最多 2 页）")
+        self.tail = QCheckBox("自适应并行")
         self.tail.setObjectName("quantumOption")
         self.tail.setToolTip("各平台优先获得一页，之后按预计剩余耗时分配空闲页，总路数不超过所选上限。取消勾选可保持同平台逐篇下载。")
         self.tail.setChecked(True)
         self.tail.hide()
-        self.ieee_pages = LimitCombo()
-        self.ieee_pages.setAccessibleName("IEEE 动态下载页上限")
-        for n in (1, 2, 3):
-            self.ieee_pages.addItem(f"IEEE 最多 {n} 页" + ("（实验）" if n > 1 else ""), n)
-        self.ieee_pages.setCurrentIndex(0)
-        self.ieee_pages.setToolTip("默认单页。双页和三页为实验选项，连续异常自动降为单页，实际同时下载数仍受任务总上限约束。")
-        self.ieee_pages.hide()
-        self.tail.toggled.connect(self.ieee_pages.setEnabled)
         options = QHBoxLayout()
         options.addWidget(self.tail)
-        options.addWidget(self.ieee_pages)
+        self.aps_pages, self.ieee_pages = LimitCombo(), LimitCombo()
+        for name, combo in (("APS", self.aps_pages), ("IEEE", self.ieee_pages)):
+            combo.setAccessibleName(f"{name} 自适应工作页上限")
+            combo.addItem(f"{name} 跟随总上限", 14)
+            for n in range(1, 14):
+                combo.addItem(f"{name} 最多 {n} 页", n)
+            combo.setToolTip("从单页起步，成功后逐步加页，异常时减速或暂停。两个平台与其他任务共用总上限。")
+            combo.hide()
+            self.tail.toggled.connect(combo.setEnabled)
+            options.addWidget(combo)
         options.addStretch()
         status.addLayout(options)
         self.quantum = QCheckBox("Quantum 官网连接失败时，向 OpenAlex 查询公开 DOI，接收已核对 DOI 的 arXiv 作者版")
@@ -346,6 +347,7 @@ class TaskBoard(QWidget):
         self.create.setEnabled(not busy)
         self.workers.setEnabled(not busy)
         self.tail.setEnabled(not busy and self.workers.currentData() != 1)
+        self.aps_pages.setEnabled(self.tail.isEnabled() and self.tail.isChecked())
         self.ieee_pages.setEnabled(self.tail.isEnabled() and self.tail.isChecked())
         self.quantum.setEnabled(not busy)
         self.history.setEnabled(not busy)
@@ -363,6 +365,7 @@ class TaskBoard(QWidget):
             self.now.hide()
             self.quantum.hide()
             self.tail.hide()
+            self.aps_pages.hide()
             self.ieee_pages.hide()
             self.phase.setText("正在解析入口并归类平台")
             self.bar.setRange(0, 0)
@@ -432,7 +435,8 @@ class TaskBoard(QWidget):
             self.warning.hide()
             finish = bool(self.data["counts"].get("needs_action"))
             self.worker = start_job(self.root, finish=finish, workers=self.workers.currentData(), tail_parallel=self.tail.isChecked(),
-                                    ieee_tail_pages=self.ieee_pages.currentData() if not self.ieee_pages.isHidden() else 1,
+                                    ieee_tail_pages=self.ieee_pages.currentData() if not self.ieee_pages.isHidden() else 14,
+                                    aps_pages=self.aps_pages.currentData() if not self.aps_pages.isHidden() else 14,
                                     quantum_arxiv=self.quantum.isVisible() and self.quantum.isChecked())
             self.poll(None)
         except OSError as e:
@@ -510,7 +514,8 @@ class TaskBoard(QWidget):
             groups[r["publisher"]].append(r)
         pending = Counter(r["publisher"] for r in d["results"] if r["status"] not in {"ok","held","duplicate"})
         self.tail.setVisible(not self.active and not d["counts"].get("needs_action") and
-                             len(pending) > 1 and max(pending["APS"],pending["IEEE Xplore"]) >= 3)
+                             max(pending["APS"],pending["IEEE Xplore"]) >= 3)
+        self.aps_pages.setVisible(not self.tail.isHidden() and pending["APS"] >= 3)
         self.ieee_pages.setVisible(not self.tail.isHidden() and pending["IEEE Xplore"] >= 3)
         self.quantum.setVisible(not self.active and any(r["status"] not in ("ok","duplicate")
                                                        for r in groups.get("Quantum", [])))
@@ -553,7 +558,7 @@ class TaskBoard(QWidget):
                     status = "访问受限"
                 elif "verification_network_error" in codes:
                     status = "验证域异常"
-                elif any(r.get("pause_reason") == "ieee_anomalies" for r in rows):
+                elif any(r.get("pause_reason") in {"ieee_anomalies", "delivery_anomalies"} for r in rows):
                     status = "连续异常"
                 elif "article_entitlement" in codes:
                     status = "权益待核实"

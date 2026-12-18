@@ -58,6 +58,8 @@ def _reason(row):
         return f"第 {row['stopped_by']} 条触发平台暂停，本篇未尝试"
     if row.get("restriction_reason") == "ip_download_timeout":
         return "Optica 明确提示当前 IP 因高用量暂停下载"
+    if row.get("pause_reason") == "delivery_anomalies":
+        return "连续三次交付异常，暂停后续请求"
     if row.get("pause_reason") == "ieee_anomalies":
         return "IEEE 连续三次异常，暂停后续请求"
     if row.get("ieee_streak") == 2:

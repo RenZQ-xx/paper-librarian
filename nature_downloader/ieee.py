@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeout
 
-from .tabs import auxiliary_page
+from .tabs import WorkTabs, auxiliary_page
 from .access import Evidence, visible_controls
 from .pdf_viewer import native_pdf_batch,wait_for_pdf_response,read_native_pdf_download
 from .timing import measure
@@ -99,8 +99,11 @@ def read_ieee_pdf(page: Page, link: Locator, article: Article, verification_time
             # Keep its parameters in memory, never in the public route cache.
             asset=source.url
             referer=source.request.headers.get('referer',page.url)
-            for tab in page.context.pages:
-                if _matches_reader(tab.url,document):tab.evaluate('window.stop()')
+            owner = getattr(page, "_paper_work_tabs", None)
+            tabs = [page, *owner.children] if isinstance(owner, WorkTabs) else page.context.pages
+            for tab in tabs:
+                if not tab.is_closed() and _matches_reader(tab.url, document):
+                    tab.evaluate('window.stop()')
             def activate():
                 tab=auxiliary_page(page)
                 tab.goto(asset,referer=referer,wait_until='domcontentloaded',timeout=budget)
@@ -139,7 +142,7 @@ class DeliveryGuard:
         if self.streak >= 2:
             self.report["serial_only"] = True
         if self.streak >= 3:
-            self.report["stop_reason"] = "ieee_anomalies"
-            self.report["stop_index"] = item["index"]
+            self.report.setdefault("stop_reason", "ieee_anomalies")
+            self.report.setdefault("stop_index", item["index"])
             return True
         return False

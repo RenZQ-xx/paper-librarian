@@ -399,13 +399,19 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
         return stop
 
 
-def _parallel_delivery(groups, sessions, dashboard, root, last, interval, workers, save, tail_parallel, ieee_tail_pages):
+def _parallel_delivery(groups, sessions, dashboard, root, last, interval, workers, save, tail_parallel, ieee_tail_pages, aps_pages):
     from contextlib import nullcontext
     from .parallel_download import schedule
     candidates = {pub:[dict(r) for r in group] for pub,group in groups.items()
                   if any(r["status"] == "ready" for r in group)}
-    if workers <= 1 or len(candidates) < 2:
+    if workers <= 1 or not candidates:
         return False
+    if len(candidates) == 1:
+        pub = next(iter(candidates))
+        cap = {"APS": aps_pages, "IEEE Xplore": ieee_tail_pages}.get(pub, 1)
+        if (not tail_parallel or interval or pub not in sessions.shared or cap < 2
+                or sum(r["status"] == "ready" for r in candidates[pub]) < 3):
+            return False
     # Longer queues start first. Public/dedicated profiles can overlap school tabs.
     order = sorted(candidates, key=lambda p:-sum(r["status"]=="ready" for r in candidates[p]))
     shared = set(sessions.shared).intersection(order)
@@ -494,10 +500,14 @@ def _parallel_delivery(groups, sessions, dashboard, root, last, interval, worker
             dashboard.delivered[idx] = status
 
     report.update(phase="downloading",download_limit=min(14,workers),downloads={},tail_enabled=tail_parallel and not interval)
+    if report["tail_enabled"]:
+        report["adaptive_caps"] = {pub: min(14, workers, cap)
+                                   for pub, cap in (("APS", aps_pages), ("IEEE Xplore", ieee_tail_pages))
+                                   if pub in shared}
     save()
     try:
         return schedule(order, shared, common, workers, deliver, update, lambda:_check_cancel(root),
-                        tail_parallel=report['tail_enabled'], ieee_tail_pages=ieee_tail_pages)
+                        tail_parallel=report['tail_enabled'], ieee_tail_pages=ieee_tail_pages, aps_pages=aps_pages)
     finally:
         report.pop("downloads",None)
 
@@ -525,7 +535,7 @@ def _admit(group, gate):
 def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=False,
               preflight_only=False, individual=False, finish_auth=False, interval=0,
               extend_sso=False, open_auth_list=False, center=None, force=False, reauthenticate=False,
-              auth_workers=14, sso_workers=1, planned=False, lookup=False, lookup_titles=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=1) -> int:
+              auth_workers=14, sso_workers=1, planned=False, lookup=False, lookup_titles=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=14, aps_pages=14) -> int:
     root = output_dir.resolve()
     report_path = root / "multi-results.json"
     report = dict(phase="preflight", status="running", results=[], cooldowns={},
@@ -799,7 +809,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                     limit = max(1, min(14, download_workers)) if planned and not finish_auth else 1
                     dashboard.meter = DownloadMeter(limit)
                 if planned and not finish_auth:
-                    _parallel_delivery(groups,sessions,dashboard,root,last,interval,download_workers,save,tail_parallel,ieee_tail_pages)
+                    _parallel_delivery(groups,sessions,dashboard,root,last,interval,download_workers,save,tail_parallel,ieee_tail_pages,aps_pages)
                 # Only ready rows remain eligible, including profiles queued
                 # for a seat. Never rerun a completed or blocked delivery.
                 for pub in sorted(groups,key=lambda p:p not in sessions.shared):

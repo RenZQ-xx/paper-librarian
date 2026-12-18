@@ -19,6 +19,59 @@ log = logging.getLogger(__name__)
 TAIL_PUBLISHERS = frozenset({"APS", "IEEE Xplore"})
 
 
+class AdaptiveWindow:
+    """Success earns a slot. Late completions cannot undo a newer backoff."""
+
+    def __init__(self, cap, report):
+        self.cap = cap
+        self.report = report
+        self.limit = 1
+        self.generation = 0
+        self.errors = 0
+        self.recovering = False
+        self.events = report.setdefault("worker_changes", [])
+        report["worker_cap"] = cap
+
+    def observe(self, item, generation, in_use, stop):
+        old = self.limit
+        if not old:
+            return True
+        code = item.get("code", "")
+        if stop:
+            self.limit = 0
+        elif item["status"] == "ok":
+            if generation != self.generation:
+                return False
+            self.errors = 0
+            if self.recovering:
+                self.recovering = False
+            elif not self.report.get("serial_only"):
+                self.limit = min(self.cap, old + 1)
+        elif (item.get("ieee_streak") or item.get("retryable_delivery_failure") or
+              code in {"network_timeout", "network_connection_error", "pdf_response_timeout",
+                       "gateway_error", "browser_error"} or
+              (code == "download_failed" and item.get("metrics", {}).get("pdf_attempts"))):
+            self.generation += 1
+            self.errors += 1
+            self.recovering = True
+            self.limit = max(1, min(old, in_use) // 2)
+            if self.errors >= 2 or self.report.get("serial_only"):
+                self.limit = 1
+            if self.errors >= 3:
+                self.limit = 0
+                self.report.update(stop_reason="delivery_anomalies", stop_index=item["index"])
+                stop = True
+        else:
+            # A missing individual article (e.g. 404) is not congestion.
+            if generation == self.generation:
+                self.errors = 0
+            return False
+        if old != self.limit or item["status"] != "ok":
+            self.events.append(dict(index=item["index"], previous=old, target=self.limit,
+                                    in_flight=in_use, reason=code or item["status"]))
+        return stop
+
+
 class TailQueue:
     """Cooperative consumers, one ordered report. All run on the browser thread."""
     def __init__(self, ctx, publisher, items, perform, record, check, report):
@@ -30,24 +83,38 @@ class TailQueue:
         self.check = check
         self.report = report
         self.stopped = False
-        self.started = self.busy = 0
+        self.busy = self.opening = 0
+        self.window = AdaptiveWindow(ctx._paper_caps[publisher], report)
         self.error = None
         self.inflight = 0
 
     def consume(self, tab):
         while self.items and not self.stopped:
-            # Retire assistants after draining their assigned document. The primary continues.
-            if self.report.get("serial_only") and tab is not self.primary:
-                break
             self.check()
+            # Drain work already issued before a reduction. Never refill a
+            # retired slot, even if the primary happens to finish first.
+            if self.inflight >= self.window.limit or (tab is not self.primary and self.window.limit == 1):
+                if tab is not self.primary:
+                    break
+                self.ctx._paper_blank_page.wait_for_timeout(40)
+                continue
+            generation = self.window.generation
             item = self.items.popleft()
             self.inflight += 1
             self.report["peak_article_workers"] = max(self.inflight, self.report.get("peak_article_workers", 0))
             try:
                 stop = self.perform(item, worker=tab)
-                if stop:
-                    self.stopped = True
-                    self.report["status"] = item["status"]
+                if not self.stopped:
+                    before = self.window.limit
+                    stop = self.window.observe(item, generation, self.inflight, stop)
+                    if self.window.limit < before:
+                        log.warning("自适应下载｜%s 第 %d 条出现 %s，目标降至 %d 路。",
+                                    self.publisher, item["index"], item.get("code"), self.window.limit)
+                    if stop:
+                        self.stopped = True
+                        self.report["status"] = item["status"]
+                        self.report.setdefault("stop_index", item["index"])
+                        self.report.setdefault("stop_reason", item.get("code", "platform_stopped"))
                 self.record(item)
             finally:
                 self.inflight -= 1
@@ -59,11 +126,11 @@ class TailQueue:
         mean = sum(successes) / len(successes) if successes else 1
         return len(self.items) * mean / (1 + self.busy)
 
-    def launch(self, loop, ieee_tail_pages):
-        limit = ieee_tail_pages if self.publisher == "IEEE Xplore" else 2
-        if self.report.get("serial_only") or self.started >= limit - 1 or self.stopped or not self.items or not self.report["new_downloads"]:
+    def launch(self, loop):
+        if (self.stopped or self.report.get("serial_only") or self.busy + 1 >= self.window.limit
+                or len(self.items) <= self.opening):
             return False
-        self.started += 1
+        self.opening += 1
         self.busy += 1
         loop.call_soon(greenlet(self.assist).switch)
         return True
@@ -71,20 +138,25 @@ class TailQueue:
     def assist(self):
         try:
             self.check()
-            if self.items and not self.stopped:
-                try:
-                    tab = self.ctx.new_page()
-                except Error:
-                    log.warning("未能增加 %s 标签页，按已有页数继续下载。", self.publisher)
+            try:
+                if not self.items or self.stopped or self.window.limit == 1:
                     return
-                try:
-                    if self.items and not self.stopped:
-                        log.info("并行下载｜%s 使用空闲名额，增加工作页。", self.publisher)
-                        self.report.setdefault("tail_start_index", self.items[0]["index"])
-                        self.consume(tab)
-                finally:
-                    if not tab.is_closed():
-                        tab.close()
+                tab = self.ctx.new_page()
+            except Error:
+                self.report["serial_only"] = True
+                self.window.limit = 1
+                log.warning("未能增加 %s 标签页，本批降为单页。", self.publisher)
+                return
+            finally:
+                self.opening -= 1
+            try:
+                if self.items and not self.stopped and self.inflight < self.window.limit:
+                    log.info("并行下载｜%s 使用空闲名额，增加工作页。", self.publisher)
+                    self.report.setdefault("tail_start_index", self.items[0]["index"])
+                    self.consume(tab)
+            finally:
+                if not tab.is_closed():
+                    tab.close()
         except BaseException as exc:
             self.stopped = True
             self.error = exc
@@ -110,7 +182,7 @@ class TailQueue:
         return self.report["status"] != "running"
 
 
-def schedule(publishers, shared, context, limit, deliver, update, check_cancel, *, tail_parallel=True, ieee_tail_pages=1):
+def schedule(publishers, shared, context, limit, deliver, update, check_cancel, *, tail_parallel=True, ieee_tail_pages=14, aps_pages=14):
     """Pump one shared Playwright dispatcher. Independent profiles own their thread.
 
     deliver(pub, ctx_or_none, notify, cancelled) owns its rows. No browser
@@ -118,7 +190,7 @@ def schedule(publishers, shared, context, limit, deliver, update, check_cancel, 
     before the session or the native PDF preference is released.
     """
     limit = max(1, min(14, limit))
-    ieee_tail_pages = max(1, min(3, ieee_tail_pages))
+    caps = {"IEEE Xplore": max(1, min(limit, ieee_tail_pages)), "APS": max(1, min(limit, aps_pages))}
     if limit < 2:
         return False
     loop = blank = None
@@ -182,6 +254,7 @@ def schedule(publishers, shared, context, limit, deliver, update, check_cancel, 
         if context is not None:
             context._parallel_delivery = True
             context._paper_tail = tails if tail_parallel else None
+            context._paper_caps = caps
         try:
             while active or (pending and not stopped.is_set()):
                 try:
@@ -205,7 +278,7 @@ def schedule(publishers, shared, context, limit, deliver, update, check_cancel, 
                     if not pending and not stopped.is_set():
                         spare = limit - len(active) - sum(q.busy for q in tails.values())
                         for q in sorted(tails.values(), key=lambda q: -q.remaining_seconds()):
-                            if spare > 0 and q.launch(loop, ieee_tail_pages):
+                            if spare > 0 and q.launch(loop):
                                 spare -= 1
                     if active:
                         if blank is None:
@@ -226,4 +299,5 @@ def schedule(publishers, shared, context, limit, deliver, update, check_cancel, 
             if context is not None:
                 context._parallel_delivery = False
                 context._paper_tail = None
+                context._paper_caps = None
     return True

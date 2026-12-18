@@ -126,6 +126,24 @@ class DesktopTests(unittest.TestCase):
             self.w.refresh()
             self.assertFalse(self.w.show_tasks)
 
+    def test_single_platform_adaptive_control_and_explicit_caps(self):
+        from nature_downloader.jobs import prepare
+        root = self.center.home / "adaptive"
+        source = self.center.home / "input.txt"
+        source.write_text("\n".join(f"10.1103/PhysRevA.77.{i:06d}" for i in range(100001, 100006)), "utf8")
+        prepare(source, root, self.center)
+        self.w.switch.click()
+        board = self.w.jobs
+        self.assertTrue(board.tail.isVisible())
+        self.assertTrue(board.aps_pages.isVisible())
+        self.assertTrue(board.ieee_pages.isHidden())
+        self.assertEqual(board.aps_pages.currentData(), 14)
+        board.aps_pages.setCurrentIndex(board.aps_pages.findData(5))
+        board.run.click()
+        args = self.spawn.call_args.args[0]
+        self.assertEqual(args[args.index("--aps-pages")+1], "5")
+        self.assertNotIn("--ieee-tail-pages", args)
+
     def test_download_capacity_and_queue_in_task_board(self):
         from nature_downloader.jobs import prepare, snapshot
         from nature_downloader.concurrency import DownloadMeter

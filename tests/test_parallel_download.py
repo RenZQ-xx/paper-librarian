@@ -16,6 +16,31 @@ from nature_downloader.tabs import auxiliary_page
 from tests import test_parallel_auth as fixtures
 from tests.test_workflow import make_pdf
 
+class WindowTests(unittest.TestCase):
+    def test_late_success_cannot_reverse_a_reduction(self):
+        from nature_downloader.parallel_download import AdaptiveWindow
+        report = {}
+        window = AdaptiveWindow(14, report)
+        success = dict(index=1, status="ok")
+        timeout = dict(index=2, status="error", code="network_timeout")
+        for _ in range(18):
+            window.observe(success, 0, 1, False)
+        self.assertEqual(window.limit, 14)
+        window.observe(timeout, 0, 8, False)
+        self.assertEqual(window.limit, 4)
+        window.observe(success, 0, 7, False)
+        self.assertEqual(window.limit, 4)
+        window.observe(success, 1, 4, False)
+        self.assertEqual(window.limit, 4)
+        window.observe(success, 1, 4, False)
+        self.assertEqual(window.limit, 5)
+        for expected in (2, 1, 0):
+            stopped = window.observe(timeout, window.generation, 5, False)
+            self.assertEqual(window.limit, expected)
+            self.assertEqual(stopped, expected == 0)
+        self.assertEqual(report["stop_reason"], "delivery_anomalies")
+
+
 class MeterTests(unittest.TestCase):
     def test_weighted_time_includes_idle_and_serial_work(self):
         from nature_downloader.concurrency import DownloadMeter
@@ -152,6 +177,82 @@ class DeliveryTests(unittest.TestCase):
         self.assertGreater(report["concurrency"]["seconds_by_workers"]["4"], 0)
         self.assertEqual(report["downloaded"], len(urls))
 
+    def test_adaptive_publishers_share_fourteen_slots_and_drain_in_order(self):
+        urls = [fixtures.APS.replace("052319", str(110000+i)) for i in range(36)]
+        urls += [fixtures.IEEE.replace("803071", str(810000+i)) for i in range(36)]
+        visits = []
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            visits.append(url)
+            page.wait_for_timeout(430)
+            return save_pdf(make_pdf(), folder, str(urls.index(url)), metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, report = self.run_job(urls)
+        self.assertEqual(code, 0)
+        self.assertCountEqual(visits, urls)
+        self.assertEqual(report["peak_downloads"], 14)
+        self.assertEqual(report["downloaded"], 72)
+        self.assertTrue(all(len(frame) == len(set(frame.values())) <= 14 for frame in self.live))
+        for pub in ("APS", "IEEE Xplore"):
+            batch = json.loads((self.out / "platforms" / pub / "batch-results.json").read_text("utf8"))
+            self.assertGreater(batch["peak_article_workers"], 3)
+            self.assertEqual(batch["worker_cap"], 14)
+            self.assertEqual(batch["worker_changes"][0]["target"], 2)
+            self.assertEqual([item["index"] for item in batch["results"]], list(range(1, 37)))
+
+    def test_aps_reduces_then_pauses_when_pdf_timeouts_continue(self):
+        from nature_downloader.resolver import TaskError
+        urls = [fixtures.APS.replace("052319", str(130000+i)) for i in range(20)]
+        visits = []
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            visits.append(url)
+            page.wait_for_timeout(300)
+            if url in urls[5:]:
+                metrics["pdf_attempts"] = [dict(attempt=1, status="error")]
+                raise TaskError("reader did not deliver")
+            return save_pdf(make_pdf(), folder, str(urls.index(url)), metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, data = self.run_job(urls, 4)
+        batch = json.loads((self.out / "platforms" / "APS" / "batch-results.json").read_text("utf8"))
+        self.assertEqual(code, 1)
+        self.assertEqual(batch["stop_reason"], "delivery_anomalies")
+        self.assertEqual([x["target"] for x in batch["worker_changes"][-2:]], [1, 0])
+        self.assertEqual(data["downloaded"], 5)
+        self.assertTrue(data["unattempted"])
+        self.assertEqual(len(visits) + len(data["unattempted"]), len(urls))
+
+    def test_single_publisher_adapts_and_honors_global_limit(self):
+        urls = [fixtures.IEEE.replace("803071", str(820000+i)) for i in range(14)]
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            page.wait_for_timeout(300)
+            return save_pdf(make_pdf(), folder, str(urls.index(url)), metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, report = self.run_job(urls, 4)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["peak_downloads"], 4)
+        self.assertEqual(report["downloaded"], len(urls))
+
+    def test_rate_limit_stops_new_dispatch_and_drains_inflight(self):
+        from nature_downloader.browser import RateLimited
+        urls = [fixtures.APS.replace("052319", str(120000+i)) for i in range(24)]
+        starts = []
+        blocked = []
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            self.assertFalse(blocked, "started after publisher stop")
+            starts.append(url)
+            page.wait_for_timeout(280)
+            if url == urls[5]:
+                blocked.append(url)
+                raise RateLimited("stop")
+            return save_pdf(make_pdf(), folder, str(urls.index(url)), metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, report = self.run_job(urls, 5)
+        self.assertEqual(code, 1)
+        self.assertGreater(report["peak_downloads"], 2)
+        self.assertEqual(report["downloaded"], len(starts) - 1)
+        self.assertEqual(report["results"][5]["code"], "rate_limited")
+        self.assertTrue(report["unattempted"])
+        self.assertTrue(all(report["results"][i-1]["stopped_by"] == 6 for i in report["unattempted"]))
+
     def test_tail_workers_share_limit_and_order(self):
         from collections import Counter
         urls = [fixtures.SPR] + [fixtures.APS.replace("052319", str(100000+i)) for i in range(6)]
@@ -162,7 +263,7 @@ class DeliveryTests(unittest.TestCase):
             page.wait_for_timeout(70 if url==fixtures.SPR else 310)
             return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
         with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
-            code,d=self.run_job(urls,4,ieee_tail_pages=2)
+            code,d=self.run_job(urls,4,ieee_tail_pages=2,aps_pages=2)
         self.assertEqual(code,0)
         self.assertEqual(Counter(visits),Counter(urls))
         self.assertEqual(d["peak_downloads"],4)
@@ -173,7 +274,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual([r["index"] for r in report["results"]],list(range(1,7)))
             self.assertEqual(report["peak_article_workers"],2)
 
-    def test_ieee_default_serial_and_consecutive_unknown_stop(self):
+    def test_ieee_explicit_serial_and_consecutive_unknown_stop(self):
         from nature_downloader.resolver import TaskError
         urls = [fixtures.SPR] + [fixtures.IEEE.replace("803071",str(800000+i)) for i in range(8)]
         def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
@@ -183,7 +284,7 @@ class DeliveryTests(unittest.TestCase):
                 raise TaskError("unconfirmed")
             return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
         with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
-            code, data = self.run_job(urls, 4)
+            code, data = self.run_job(urls, 4, ieee_tail_pages=1)
         self.assertEqual(code, 1)
         self.assertNotIn("IEEE Xplore", data.get("tail_parallel", {}))
         self.assertEqual(data["unattempted"], [6,7,8,9])
@@ -195,6 +296,14 @@ class DeliveryTests(unittest.TestCase):
         visits = []
         def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
             visits.append(url)
+            # Ensure both IEEE workers have started before simulating an
+            # anomaly. A fast failure while opening a tab must cancel its work.
+            if url == urls[2]:
+                for _ in range(100):
+                    if urls[3] in visits:
+                        break
+                    page.wait_for_timeout(30)
+                self.assertIn(urls[3], visits)
             page.wait_for_timeout(160)
             if url in urls[2:]:
                 metrics["access_kind"]="unknown"

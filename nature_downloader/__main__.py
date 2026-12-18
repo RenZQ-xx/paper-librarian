@@ -134,8 +134,10 @@ def main(*, agent: bool = False) -> int:
                             help="共享平台预检并行数，默认 14，设为 1 可恢复串行")
         parser.add_argument("--quantum-arxiv", action="store_true",
                             help="Quantum 连接故障时向 OpenAlex 查询公开 DOI，验证 arXiv 作者版")
-        parser.add_argument("--ieee-tail-pages", type=int, choices=(1,2,3),
-                            help="IEEE 动态下载工作页上限，默认 1，2 和 3 为实验选项")
+        parser.add_argument("--ieee-tail-pages", type=int, choices=range(1, 15),
+                            help="IEEE 自适应工作页上限，默认共享全局上限")
+        parser.add_argument("--aps-pages", type=int, choices=range(1, 15),
+                            help="APS 自适应工作页上限，默认共享全局上限")
         parser.add_argument("--no-tail-parallel", action="store_true", help="保持平台间并行，每个平台只用一个下载工作页")
         parser.add_argument("--download-workers", type=int, choices=range(1,15),
                             help="无人值守下载总并行上限，默认 14，设为 1 可串行")
@@ -162,9 +164,9 @@ def main(*, agent: bool = False) -> int:
     if agent:
         if args.quantum_arxiv and (not args.multi or args.preflight_only or args.per_article or args.plan_only):
             parser.error("--quantum-arxiv 仅用于跨平台下载任务")
-        if args.ieee_tail_pages and args.no_tail_parallel:
-            parser.error("--ieee-tail-pages 不能与 --no-tail-parallel 同时使用")
-        if (args.download_workers is not None or args.no_tail_parallel or args.ieee_tail_pages) and (not args.multi or args.preflight_only or args.per_article):
+        if (args.ieee_tail_pages or args.aps_pages) and args.no_tail_parallel:
+            parser.error("平台页数上限不能与 --no-tail-parallel 同时使用")
+        if (args.download_workers is not None or args.no_tail_parallel or args.ieee_tail_pages or args.aps_pages) and (not args.multi or args.preflight_only or args.per_article):
             parser.error("--download-workers 和 --no-tail-parallel 仅用于跨平台下载任务")
         if args.auth_workers is not None and not args.multi:
             parser.error("--auth-workers 仅用于 --multi")
@@ -239,7 +241,7 @@ def main(*, agent: bool = False) -> int:
                                  auth_workers=args.auth_workers or 14,
                                  sso_workers=args.sso_workers,
                                  planned=planned, lookup=args.lookup_index, lookup_titles=args.lookup_titles,
-                                 ieee_tail_pages=args.ieee_tail_pages or 1,
+                                 ieee_tail_pages=args.ieee_tail_pages or 14, aps_pages=args.aps_pages or 14,
                                  download_workers=args.download_workers or 14, tail_parallel=not args.no_tail_parallel, quantum_arxiv=args.quantum_arxiv,
                                  interval=args.min_article_interval)
             if args.sciencedirect_bulk:
