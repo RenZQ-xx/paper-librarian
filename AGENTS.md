@@ -1,3 +1,9 @@
+# 项目开发
+
+修改代码前确认 Git 仓库根目录、分支和工作区状态。开发版 Skill 可以直接联接到仓库，避免另改一份已安装的副本。测试使用临时数据目录，禁止将用户数据、真实会话或本机路径写入仓库。
+
+仅在用户已授权的开发与发布范围内，按仓库的 CONTRIBUTING.md 完成测试、审查、提交和推送。普通论文下载、权限复核及本地数据迁移不触发 Git 发布。稳定改进同步到跟踪分支，正式版本单独发布。
+
 # 论文下载任务
 
 使用项目 `.venv` 的 `download_paper.py`；临时验证脚本复用 `nature_downloader.browser.browser_session` 和 `workflow.process_article`。

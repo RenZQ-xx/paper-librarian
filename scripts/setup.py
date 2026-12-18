@@ -30,6 +30,17 @@ def distribution_files():
         yield source.relative_to(ROOT)
 
 
+def skill_location(home):
+    """Allow a developer link to this checkout, never install into another link."""
+    target = home.resolve() / "skills" / NAME
+    resolved = target.resolve()
+    if resolved == ROOT:
+        return ROOT
+    if target.is_symlink() or resolved != target:
+        raise ValueError("Skill 目标指向其他目录，请检查安装位置。")
+    return target
+
+
 def register(destination):
     """Install from a source zip, never from local browser, output or venv folders."""
     if destination == ROOT:
@@ -156,9 +167,7 @@ def main():
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
         if not home.is_absolute():
             raise ValueError("CODEX_HOME 应为绝对路径。")
-        destination = home.resolve() / "skills" / NAME
-        if destination.is_symlink() or destination.resolve() != destination:
-            raise ValueError("Skill 目标目录为链接，请检查安装位置。")
+        destination = skill_location(home)
         register(destination)
         print("Codex Skill 目录", destination, flush=True)
         return run(sys.executable, "-X", "utf8", destination / "scripts/setup.py", "install",

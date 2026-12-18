@@ -11,6 +11,17 @@ from scripts import setup
 
 
 class SetupTests(unittest.TestCase):
+    def test_developer_link_must_resolve_to_current_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            target = home / "skills" / setup.NAME
+            self.assertEqual(setup.skill_location(home), target)
+            with patch.object(Path, "resolve", side_effect=[home, setup.ROOT]):
+                self.assertEqual(setup.skill_location(home), setup.ROOT)
+            with patch.object(Path, "resolve", side_effect=[home, home / "other"]):
+                with self.assertRaises(ValueError):
+                    setup.skill_location(home)
+
     def test_reinstall_keeps_changes_and_only_copies_the_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "独立 安装" / setup.NAME

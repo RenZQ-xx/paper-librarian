@@ -94,7 +94,7 @@ Windows 默认用户目录为 `%LOCALAPPDATA%\PaperLibrarian`。可在启动前�
 
 ## 开发与验收
 
-在完整源码目录中执行测试，双击安装的精简副本不含测试文件。
+请参考[开发与发布流程](https://github.com/RenZQ-xx/paper-librarian/blob/main/CONTRIBUTING.md)。在完整源码目录中执行测试，双击安装的精简副本不含测试文件。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
