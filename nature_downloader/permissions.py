@@ -51,7 +51,7 @@ def observations(row):
     elif code == "browser_verification_required":
         result["verification"] = "需人工验证"
     elif code in {"access_denied", "rate_limited"}:
-        result["verification"] = "访问受限"
+        result["verification"] = "平台限流" if code == "rate_limited" else "访问受限"
     elif code in ("ieee_access_unknown", "ieee_controls_missing", "ieee_reader_failure"):
         result["article"] = "权限信号不足" if code != "ieee_reader_failure" else "阅读器未交付"
     elif code == "authentication_required":
@@ -410,7 +410,7 @@ class Permissions:
                 # Older installations have only one aggregate observation. Migrate
                 # only the fact it proves, retaining its time instead of refreshing it.
                 old = ob.get((pub, profile, ""))
-                prior = {"denied": ("verification", "访问受限"), "limited": ("verification", "访问受限"),
+                prior = {"denied": ("verification", "访问受限"), "limited": ("verification", "平台限流"),
                          "verify": ("verification", "需人工验证"), "network": ("network", "连接异常"),
                          "login": ("identity", "已确认"), "login_needed": ("identity", "登录待核实"),
                          "open": ("article", "公开"), "available": ("article", "可访问")}
@@ -420,6 +420,8 @@ class Permissions:
                     value, stamp = (entry["value"], entry["stamp"]) if entry else ("未检测", 0)
                     if not entry and old and old["state"] in prior and prior[old["state"]][0] == key:
                         value, stamp = prior[old["state"]][1], old["stamp"]
+                    if key == "verification" and info["state"] == "limited" and value == "访问受限":
+                        value = "平台限流"
                     dimensions[key] = dict(value=value, stamp=stamp, stale=bool(stamp and not 0 <= time()-stamp < FRESH))
                 items.append(dict(pub=pub, dimensions=dimensions, profile=profile, default=profile==default, public=pub in PUBLIC, browser_only=pub in BROWSER_ONLY,
                                   observed=ob[pub,profile,""]["state"] if (pub,profile,"") in ob else "unknown",

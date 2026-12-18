@@ -67,6 +67,16 @@ class DesktopTests(unittest.TestCase):
         self.w.show()
         self.app.processEvents()
 
+    def test_rate_limit_has_own_label_and_live_recheck_clears_it(self):
+        for code, expected in (("rate_limited","平台限流"), ("access_denied","访问受限")):
+            self.center.remember(dict(self.row, status="error", code=code, login_confirmed=False))
+            self.w.refresh()
+            self.assertIn(expected, self.w.records["Nature"].badge.text())
+            self.assertEqual(self.w.items["Nature"]["dimensions"]["verification"]["value"], expected)
+        self.center.remember(self.row)
+        self.w.refresh()
+        self.assertIn("近期确认", self.w.records["Nature"].badge.text())
+
     def test_import_defaults_to_public_title_lookup_and_respects_opt_out(self):
         from nature_downloader.permission_launcher import start_job
         from nature_downloader.task_board import ImportDialog

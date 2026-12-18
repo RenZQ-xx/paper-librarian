@@ -477,7 +477,9 @@ class TaskBoard(QWidget):
             elif n["needs_action"] or n["error"]:
                 status = "待补办" if n["needs_action"] else "有失败"
                 codes = {r.get("code") for r in rows}
-                if codes & {"access_denied", "rate_limited"}:
+                if "rate_limited" in codes:
+                    status = "平台限流"
+                elif "access_denied" in codes:
                     status = "访问受限"
                 elif "verification_network_error" in codes:
                     status = "验证域异常"

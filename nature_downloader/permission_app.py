@@ -26,6 +26,8 @@ STATUS = {
     "stale": ("待复核", "#98630e", "#fef3d8"),
     "login_needed": ("需登录", "#b65b1b", "#fff0e0"),
     "verify": ("需人机验证", "#7654af", "#f0eaff"),
+    "limited": ("平台限流", "#ae3741", "#fce8eb"),
+    "denied": ("访问受限", "#ba3845", "#fce8eb"),
     "error": ("访问异常", "#ba3845", "#fce8eb"),
     "unknown": ("未检测", "#62758b", "#eaf0f6"),
 }
@@ -217,7 +219,9 @@ class Record(QPushButton):
             detail = {k: v["value"] for k, v in item["dimensions"].items() if not v["stale"]}
             if state == "network" and detail.get("network") == "验证域异常":
                 note = ["验证域连接异常", stamp(item["stamp"])]
-            elif state in ("denied", "limited"):
+            elif state == "limited":
+                note = [stamp(item["stamp"]), "最早复查 " + stamp(item["deadline"]) if item["deadline"] else "恢复时间未知"]
+            elif state == "denied":
                 note = ["网站限制访问", stamp(item["stamp"])]
             elif detail.get("article") == "单篇待核实":
                 note = ["单篇权益待核实", stamp(item["stamp"])]
@@ -668,7 +672,7 @@ class Window(QWidget):
         grid.setHorizontalSpacing(18)
         for i, (title, value, moment) in enumerate(dimension_rows(item)):
             grid.addWidget(label(title, "color:#425c73"), i, 0)
-            tone = "#ae3741" if value.startswith(("访问受限", "连接异常", "验证域异常")) else (
+            tone = "#ae3741" if value.startswith(("平台限流", "访问受限", "连接异常", "验证域异常")) else (
                 "#98630e" if "待核实" in value or "待复核" in value else "#124560")
             grid.addWidget(label(value, f"font-weight:600;color:{tone}"), i, 1)
             grid.addWidget(label(moment, "color:#546d81"), i, 2)
