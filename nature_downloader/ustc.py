@@ -65,6 +65,7 @@ RETURN_HOSTS = {
 # Keep --extend-sso compatible without adding unverified publishers.
 EXTENDED_SHARED: frozenset[str] = frozenset()
 
-# Browser reuse does not authorize school sign-in or consent on these sites.
-BROWSER_ONLY = frozenset({"arXiv", "Quantum", "Rinton Press", "Royal Society"})
-SHARED_BROWSER = SHARED_PUBLISHERS | BROWSER_ONLY
+# Royal uses its article menu, without a standalone dashboard renewal URL.
+ARTICLE_SSO = frozenset({"Royal Society"})
+BROWSER_ONLY = frozenset({"arXiv", "Quantum", "Rinton Press"})
+SHARED_BROWSER = SHARED_PUBLISHERS | ARTICLE_SSO | BROWSER_ONLY

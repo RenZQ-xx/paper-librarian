@@ -148,6 +148,92 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(TaskError, "DOI"):
             self.process(abstract, expected_doi=DOI)
 
+    def test_royal_shared_login_returns_to_verified_article(self):
+        from nature_downloader import ustc_consent
+        from tests.test_ustc_consent import TERMS, FORM, URL
+        portal = RS + "/institutional-login"
+        self.ctx._paper_ustc_shared = True
+        meta = f'<meta name="citation_doi" content="{DOI}">'
+        self.pages[ARTICLE] = meta + f"""<p>Get access</p>
+            <button class="at-signin-dropdown" type="button"
+                onclick="document.querySelector('div').hidden=false">Sign in Open Menu</button>
+            <div hidden><input type=password><button>Sign in</button>
+            <a href="{portal}">Sign in via your institution</a></div>"""
+        self.pages[portal] = f"""
+            <select id=FederationDropdown class=at-shibboleth-fed
+                onchange="setTimeout(()=>document.querySelector('#InstitutionDropdown').add(
+                    new Option('University of Science and Technology of China',
+                    'https://idp.ustc.edu.cn/idp/shibboleth')), 100)">
+                <option value="">Choose</option><option value="5">CSTCloudFederation</option>
+            </select>
+            <select id=InstitutionDropdown class=at-shibboleth-inst>
+                <option value="">Choose</option><option value="other">Other University</option>
+            </select>
+            <a id=shibbolethSelectBtn class=at-shibboleth-signin-button href="{URL}"
+                onclick="return document.querySelector('#InstitutionDropdown').selectedIndex===2">Select</a>"""
+        self.pages[URL] = TERMS.replace("document.title=event.submitter.value",
+                                        "location.href='consent'")
+        consent = URL.rsplit("/", 1)[0] + "/consent"
+        target = ARTICLE + "?returned=1"
+        self.pages[consent] = FORM.replace("document.title=this.duration.value",
+            f"if(this.duration.value=='changes') location.href='{target}'")
+        self.pages[target] = meta + f'<a href="/doi/pdf/{DOI}">PDF</a>'
+        with patch.multiple(ustc_consent, SETTING=self.root/"consent", TERMS_SETTING=self.root/"terms",
+                            TERMS_PIN=self.root/"pin"):
+            ustc_consent.set_enabled(True)
+            ustc_consent.set_enabled(True, terms=True)
+            process_article(self.ctx, ARTICLE, self.root, lambda: False, 12, check_only=True)
+        self.assertEqual(self.visits, [ARTICLE, portal, URL, consent, target])
+        self.assertFalse([p for p in self.ctx.pages if p.url != "about:blank"])
+
+    def test_royal_does_not_override_or_trust_an_unverified_school(self):
+        page = self.ctx.new_page()
+        portal = RS + "/institutional-login"
+        for value in ["other", "https://idp.ustc.edu.cn/idp/shibboleth"]:
+            self.pages[portal] = f"""
+                <select id=FederationDropdown class=at-shibboleth-fed>
+                    <option value="1">CSTCloudFederation</option></select>
+                <select id=InstitutionDropdown class=at-shibboleth-inst>
+                    <option value="{value}">University of Science and Technology of China</option>
+                    <option value="https://idp.ustc.edu.cn/idp/shibboleth">Other</option></select>
+                <a id=shibbolethSelectBtn class=at-shibboleth-signin-button href="/wrong">Select</a>"""
+            page.goto(portal)
+            self.assertFalse(royal.RoyalInstitution().advance(page))
+            self.assertEqual(page.url, portal)
+            self.assertEqual(page.locator("#InstitutionDropdown").input_value(), value)
+
+    def test_royal_never_submits_personal_login(self):
+        page = self.ctx.new_page()
+        for url in [ARTICLE, "https://example.org/"]:
+            self.pages[url] = '<form><input type=password><button>Sign in</button></form>'
+            page.goto(url)
+            self.assertFalse(royal.RoyalInstitution().advance(page))
+        self.assertEqual(len(self.visits), 2)
+
+    def test_royal_signed_pdf_follows_only_the_article_redirect(self):
+        from types import SimpleNamespace
+        page = self.ctx.new_page()
+        source = RS + "/rspa/article-pdf/461/2053/207/81674/file.pdf"
+        asset = "https://watermark02.silverchair.com/file.pdf?signature=example"
+        listener = page.context.on
+        def read(*args, matches_pdf, **kwargs):
+            self.assertTrue(matches_pdf(source))
+            self.assertFalse(matches_pdf(asset))
+            unrelated = "https://watermark02.silverchair.com.invalid/file.pdf"
+            for parent, dest in [(source + "2", asset), (source, unrelated), (source, asset)]:
+                callback(SimpleNamespace(url=dest, redirected_from=SimpleNamespace(url=parent)))
+                self.assertEqual(matches_pdf(dest), dest == asset and parent == source)
+            return b"verified by caller"
+        def capture(event, handler):
+            nonlocal callback
+            callback = handler
+            listener(event, handler)
+        callback = None
+        with patch.object(page.context, "on", capture), patch(
+                "nature_downloader.pdf_viewer.read_native_pdf_retrying", read):
+            self.assertEqual(royal.read_publisher_pdf(page, None, source, None, None, None),
+                             b"verified by caller")
+
     def test_royal_access_and_identity(self):
         page = f'<meta name="citation_doi" content="{DOI}"><meta name="citation_title" content="Sample">'
         self.pages[ARTICLE] = page + "<a>Sign in via your institution</a>"

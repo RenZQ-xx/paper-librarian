@@ -74,6 +74,104 @@ def _dismiss_cookie_banner(page):
         log.info("Royal Society｜Cookie 提示未确认关闭，继续检查本篇权限。")
 
 
+def read_publisher_pdf(page, link, source, verification_timeout, metrics, timeouts):
+    """Follow only redirects from this article's verified PDF control."""
+    from .pdf_viewer import read_native_pdf_retrying
+    from .tabs import auxiliary_page
+    allowed = {source}
+
+    def follow(request):
+        previous = request.redirected_from
+        dest = urlsplit(request.url)
+        if (previous and previous.url in allowed and dest.scheme == "https"
+                and (dest.netloc == "royalsocietypublishing.org"
+                     or re.fullmatch(r"watermark[0-9]*\.silverchair\.com", dest.netloc))):
+            allowed.add(request.url)
+
+    def activate():
+        tab = auxiliary_page(page)
+        tab.goto(source, referer=page.url, wait_until="domcontentloaded", timeout=30000)
+
+    page.context.on("request", follow)
+    try:
+        return read_native_pdf_retrying(
+            page, link, ROYAL, metrics=metrics, timeouts=timeouts,
+            matches_pdf=allowed.__contains__, matches_delivery=allowed.__contains__,
+            verification_timeout=verification_timeout, activate=activate, use_keyboard=False,
+        )
+    finally:
+        page.context.remove_listener("request", follow)
+
+
+class RoyalInstitution:
+    """Open the publisher's institution menu once per interactive login."""
+    def __init__(self):
+        self.menu = self.entered = False
+        self.fed = self.chosen = self.submitted = False
+
+    def advance(self, page):
+        parts = urlsplit(page.url)
+        if parts.scheme != "https" or parts.netloc != "royalsocietypublishing.org" or self.submitted:
+            return False
+        if parts.path.rstrip("/") == "/institutional-login":
+            return self._select_school(page)
+        if self.entered or not additional_page(page.url):
+            return False
+        _dismiss_cookie_banner(page)
+        institution = page.locator('a[href]').filter(visible=True, has_text=re.compile(
+            r"^\s*sign in via your institution\s*$", re.I))
+        if institution.count() == 1:
+            dest = urlsplit(urljoin(page.url, institution.get_attribute("href", timeout=1000) or ""))
+            if (dest.scheme != "https" or dest.netloc != parts.netloc or
+                    dest.path.rstrip("/") != "/institutional-login"):
+                return False
+            self.entered = True
+            institution.click(timeout=3000)
+            log.info("Royal Society｜已进入机构登录。")
+            return True
+        menu = page.locator('button.at-signin-dropdown[type="button"]:visible')
+        if not self.menu and menu.count() == 1 and menu.get_attribute("aria-expanded", timeout=800) != "true":
+            self.menu = True
+            menu.click(timeout=2500)
+            log.info("Royal Society｜已打开 Sign in 菜单。")
+            return True
+        return False
+
+    def _select_school(self, page):
+        federation = page.locator("select#FederationDropdown.at-shibboleth-fed:visible")
+        school = page.locator("select#InstitutionDropdown.at-shibboleth-inst:visible")
+        if federation.count() != 1 or school.count() != 1:
+            return False
+        group = federation.locator("option").filter(has_text=re.compile(r"^\s*CSTCloudFederation\s*$"))
+        if group.count() != 1:
+            return False
+        selected = federation.input_value(timeout=800)
+        if not selected and not self.fed:
+            self.fed = True
+            federation.select_option(label="CSTCloudFederation", timeout=1500)
+            log.info("Royal Society｜已选择 CSTCloudFederation，等待机构列表。")
+            return True
+        if not selected or selected != group.get_attribute("value", timeout=800):
+            return False
+        entity = "https://idp.ustc.edu.cn/idp/shibboleth"
+        option = school.locator(f'option[value="{entity}"]')
+        if (option.count() != 1 or option.inner_text(timeout=800).strip() !=
+                "University of Science and Technology of China"):
+            return False
+        choice = school.input_value(timeout=800)
+        if not choice and not self.chosen:
+            self.chosen = True
+            school.select_option(value=entity, timeout=1500)
+            return True
+        submit = page.locator("a#shibbolethSelectBtn.at-shibboleth-signin-button:visible")
+        if choice != entity or submit.count() != 1 or submit.inner_text(timeout=800).strip() != "Select":
+            return False
+        self.submitted = True
+        submit.click(timeout=3000)
+        log.info("Royal Society｜已选择中国科学技术大学，等待学校返回。")
+        return True
+
+
 class RoyalAdapter:
     login_instructions = "请在 Royal Society 论文页完成机构登录并返回原文。"
 

@@ -350,9 +350,9 @@ class CenterTest(TestCase):
         items = self.center.snapshot()["items"]
         shared = {i["pub"]:i["state"] for i in items if i["default"] and i["profile"]=="shared"}
         extras = {i["pub"] for i in items if i["default"] and i["browser_only"]}
-        self.assertEqual(extras, {"Quantum", "arXiv", "Rinton Press", "Royal Society"})
+        self.assertEqual(extras, {"Quantum", "arXiv", "Rinton Press"})
         self.assertTrue(extras.issubset(shared))
-        self.assertEqual(len(set(shared) - extras), 14)
+        self.assertEqual(len(set(shared) - extras), 15)
         self.assertFalse(any(i["public"] for i in items if i["pub"] in {"Rinton Press", "Royal Society"}))
         self.assertTrue(promoted.issubset(shared))
         self.assertEqual(shared["Science"],"unknown")

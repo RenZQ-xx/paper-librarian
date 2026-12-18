@@ -9,7 +9,7 @@ from playwright.sync_api import TimeoutError
 
 from .access import Evidence, visible_controls
 from .pdf_viewer import read_native_pdf_retrying
-from .resolver import LMU, RFC, RINTON, TF, UVA, WS, TaskError, additional_page
+from .resolver import LMU, RFC, RINTON, ROYAL, TF, UVA, WS, TaskError, additional_page
 from .validator import validate_pdf
 
 
@@ -140,6 +140,10 @@ def read_collection_pdf(page, link, article, verification_timeout, *, metrics=No
     target = urlsplit(href)
     if target.scheme != "https" or target.netloc != ("pure.uva.nl" if article.publisher == UVA else urlsplit(article.url).netloc):
         raise TaskError("文档 PDF 地址发生变化，已停止。")
+
+    if article.publisher == ROYAL:
+        from .royal import read_publisher_pdf
+        return read_publisher_pdf(page, link, href, verification_timeout, metrics, timeouts)
 
     def matches(url):
         parts = urlsplit(url)

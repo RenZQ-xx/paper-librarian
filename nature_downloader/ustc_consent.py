@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error
 
 from .permissions import HOME
-from .ustc import SHARED_PUBLISHERS
+from .ustc import ARTICLE_SSO, SHARED_PUBLISHERS
 
 SETTING = HOME / "ustc-library-consent.enabled"
 TERMS_SETTING = HOME / "ustc-carsi-terms.enabled"
@@ -95,7 +95,7 @@ _TERMS = r"""async expected => {
 class Terms:
     """Handle the pictured CARSI page once, separately from attribute release."""
     def __init__(self, publisher):
-        self.done = publisher not in SHARED_PUBLISHERS
+        self.done = publisher not in (SHARED_PUBLISHERS | ARTICLE_SSO)
         self.review_reason = None
 
     def advance(self, tab):
@@ -191,7 +191,7 @@ _HANDLE = r"""() => {
 class Consent:
     """At most one submission for a shared publisher's interactive login."""
     def __init__(self, publisher):
-        self.done = publisher not in SHARED_PUBLISHERS
+        self.done = publisher not in (SHARED_PUBLISHERS | ARTICLE_SSO)
 
     def advance(self, tab):
         if self.done:

@@ -55,7 +55,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(self.center.snapshot()["task"])
         return code,json.loads((self.out/"multi-results.json").read_text("utf8"))
 
-    def test_four_extra_platforms_share_one_browser_without_school_login(self):
+    def test_shared_browser_distinguishes_royal_institution_login(self):
         from nature_downloader.ustc import SHARED_PUBLISHERS, BROWSER_ONLY
         self.assertFalse(SHARED_PUBLISHERS & BROWSER_ONLY)
         self.assertEqual(len(SHARED_PUBLISHERS), 14)
@@ -76,7 +76,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(report["peak_downloads"], 5)
         self.assertFalse(report.get("queued_profiles"))
         self.assertEqual({r["profile"] for r in report["results"]}, {"shared"})
-        self.assertEqual([r["route"] for r in report["results"]], ["public","public","browser","browser","shared"])
+        self.assertEqual([r["route"] for r in report["results"]], ["public","public","browser","shared","shared"])
         self.assertEqual({call.args[1] for call in check.call_args_list}, set(urls[2:]))
 
     def test_tail_workers_share_limit_and_order(self):

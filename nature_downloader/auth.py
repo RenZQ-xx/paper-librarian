@@ -6,7 +6,7 @@ from collections.abc import Callable
 from playwright.sync_api import BrowserContext, Error, Page, Response
 
 from .browser import VerificationNetworkError, _is_optica_verification, AccessStopped, BrowserVerificationRequired, auth_event, check_status, is_oxford_access_protection, visit
-from .resolver import APS_PATH, Article, TF, TaskError, aps_path, wiley_path
+from .resolver import APS_PATH, ROYAL, Article, TF, TaskError, aps_path, wiley_path
 from .parallel_auth import current_lane, scheduled_login
 
 log = logging.getLogger(__name__)
@@ -125,6 +125,11 @@ def wait_for_access(
     handoff = False
     consent_sent = False
     shared = getattr(context, "_paper_ustc_shared", False) is True
+    royal = None
+    if shared and publisher == ROYAL and article is not None:
+        from .royal import RoyalInstitution
+        royal = RoyalInstitution()
+        school_login = True
     aps_start = page.url if picker and aps_path(page.url) else None
 
     def can_release():
@@ -326,7 +331,7 @@ def wait_for_access(
                 screen = _school_screen(target)
                 if screen == "stale":
                     if (retried or target is not page or
-                            not ((login_url and login_url == entry) or (aps_start and open_login))):
+                            not ((login_url and login_url == entry) or (aps_start and open_login) or royal)):
                         raise AuthenticationRequired("科大未找到本次登录会话，请从平台入口重新认证。")
                     retried = True
                     auth_event(context, "session_retry", page)
@@ -335,6 +340,9 @@ def wait_for_access(
                     handoff = returned_home = left_publisher = popup_closed = consent_sent = False
                     password_tab = None
                     consent, terms = Consent(publisher), Terms(publisher)
+                    if royal:
+                        royal = RoyalInstitution()
+                        refresh_article(page)
                     if picker:
                         picker = APSInstitution()
                         visit(page, aps_start, verification_timeout=timeout)
@@ -393,6 +401,15 @@ def wait_for_access(
             if picker and not picker.selected and any(tab in school_pages for tab in pages):
                 reserve_aps()
                 picker.done = True
+            if royal and verification_page is None and not returned_home:
+                for tab in reversed(pages):
+                    try:
+                        if royal.advance(tab):
+                            prompt_at = time.monotonic() + 10
+                            break
+                    except Error:
+                        # A redirect can replace the document during inspection.
+                        continue
             if terms and consent and verification_page is None:
                 for tab in pages:
                     outcome = terms.advance(tab) or consent.advance(tab)
@@ -459,7 +476,7 @@ def wait_for_access(
                 continue
             if returned_home and not refreshed_return and verification_page is None:
                 refreshed_return=True
-                if current is not None or publisher in {TF, "Optica Publishing Group", "ACM Digital Library"}:
+                if current is not None or publisher in {TF, ROYAL, "Optica Publishing Group", "ACM Digital Library"}:
                     prompt_at = None
                     auth_event(context, "returned")
                 log.info('认证｜已从机构认证返回出版社首页，在原会话重查原论文权限。')
@@ -469,7 +486,18 @@ def wait_for_access(
                 if tab is verification_page:
                     continue
                 try:
-                    accessible = article.matches(tab.url) and is_accessible(tab)
+                    if not article.matches(tab.url):
+                        continue
+                    if royal and not tab.locator(
+                            'meta[name="citation_doi" i],meta[name="dc.identifier" i]').count():
+                        # The SSO return can show a transitional document at the article URL.
+                        # Never treat that document as evidence of access or a DOI mismatch.
+                        if (not refreshed_return and left_publisher and tab is page
+                                and tab.evaluate("document.readyState") == "complete"):
+                            refreshed_return = True
+                            refresh_article(page)
+                        continue
+                    accessible = is_accessible(tab)
                 except Error:
                     # A redirect may replace the document during inspection.
                     continue
