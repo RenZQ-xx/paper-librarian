@@ -98,13 +98,13 @@ class ArticlePageUnavailable(TaskError):
 
 
 @contextmanager
-def browser_session(*, publisher: str | None = None, shared: bool = False):
+def browser_session(*, publisher: str | None = None, shared: bool = False, optica_needed: bool = False):
     if shared:
         from .ustc import EXTENDED_SHARED, SHARED_BROWSER
         if publisher not in SHARED_BROWSER and publisher not in EXTENDED_SHARED:
             raise TaskError("该平台需要独立浏览器配置。")
     if publisher in CLOAK_PUBLISHERS:
-        session = _cloak_browser_session(publisher, shared=True) if shared else _cloak_browser_session(publisher)
+        session = _cloak_browser_session(publisher, shared=True, optica_needed=optica_needed) if shared else _cloak_browser_session(publisher)
         with session as context,managed_session_tabs(context):
             context._paper_cloak_browser=True
             context._paper_ustc_shared=shared
@@ -173,32 +173,61 @@ def _quantum_browser_proxy(proxy):
     return proxy
 
 
-def _optica_browser_proxy(proxy: str) -> str | dict[str, str]:
-    try:
-        address = urlsplit(proxy)
-        if address.scheme != "http" or not address.hostname or address.username is not None:
-            return proxy
-        _optica_verification_status(http_proxy=(address.hostname, address.port or 80))
-    except (ConnectionError, socket.timeout, socket.gaierror, ssl.SSLEOFError, ssl.SSLZeroReturnError):
-        pass
-    except (OSError, HTTPException, ValueError):
-        # Keep the configured route for a refused CONNECT or invalid proxy settings.
-        return proxy
-    else:
-        return proxy
+def _verification_health(status):
+    if status in (403, 420, 429):
+        return "limited" if status == 429 else "denied"
+    if status in (502, 503, 504):
+        return "network"
+    return "ok" if 200 <= status < 400 else "unknown"
 
+
+def optica_route(proxy, *, check_direct=False, allow_fallback=True):
+    """Probe the service root only. Never change route after an HTTP refusal."""
+    if not proxy and not check_direct:
+        return proxy, "unknown"
     try:
-        status = _optica_verification_status()
+        tunnel = None
+        if proxy:
+            address = urlsplit(proxy)
+            if address.scheme != "http" or not address.hostname or address.username is not None:
+                return proxy, "unknown"
+            tunnel = (address.hostname, address.port or 80)
+        return proxy, _verification_health(_optica_verification_status(http_proxy=tunnel))
+    except (ConnectionError, socket.timeout, socket.gaierror, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+        if not proxy or not allow_fallback:
+            return proxy, "network"
+    except (OSError, HTTPException, ValueError):
+        # Never switch routes on certificate errors or a refused CONNECT.
+        return proxy, "network"
+    try:
+        state = _verification_health(_optica_verification_status())
     except (OSError, HTTPException):
-        return proxy
-    if 200 <= status < 400:
-        log.info("浏览器｜Optica 验证域 %s 经代理连接失败，已为该域启用直连。", OPTICA_VERIFICATION_HOST)
-        return {"server": proxy, "bypass": OPTICA_VERIFICATION_HOST}
-    return proxy
+        return proxy, "network"
+    if state == "ok":
+        log.info("浏览器｜Optica 验证服务代理连接异常，仅验证域使用直连。")
+        return {"server": proxy, "bypass": OPTICA_VERIFICATION_HOST}, state
+    return proxy, state if state in ("limited", "denied") else "network"
+
+
+def check_optica_health(context, *, refresh=False):
+    """Health checks never carry session data or submit verification forms."""
+    health = vars(context).get("_optica_health")
+    if not health:
+        return "unknown"
+    if refresh and health["state"] not in ("limited", "denied"):
+        _, health["state"] = optica_route(health["proxy"], check_direct=True, allow_fallback=False)
+    state = health["state"]
+    if state == "network":
+        raise VerificationNetworkError()
+    if state == "limited":
+        raise RateLimited("Optica 验证服务返回限流提示。")
+    if state == "denied":
+        raise AccessStopped("Optica 验证服务拒绝访问。")
+    return state
 
 
 @contextmanager
-def _cloak_browser_session(publisher: str, *, shared: bool = False):
+def _cloak_browser_session(publisher: str, *, shared: bool = False, optica_needed: bool = False):
     try:
         from cloakbrowser import launch_persistent_context
         from cloakbrowser.license import CloakBrowserLicenseError, resolve_license_key
@@ -240,11 +269,15 @@ def _cloak_browser_session(publisher: str, *, shared: bool = False):
         if "://" not in proxy:
             proxy = f"http://{proxy}"
         args.append("--license-route=proxy")
-        if publisher == "Optica Publishing Group" and not shared:
-            proxy = _optica_browser_proxy(proxy)
-        elif publisher == "Quantum" and not shared:
+        if publisher == "Quantum" and not shared:
             proxy = _quantum_browser_proxy(proxy)
 
+    health = None
+    if publisher == "Optica Publishing Group" or (shared and optica_needed):
+        proxy, state = optica_route(proxy, check_direct=shared)
+        health = {"state": state, "proxy": proxy if isinstance(proxy, str) else None,
+                  "route": "verification_only" if isinstance(proxy, dict) else "configured"}
+        log.info("Optica｜验证服务健康检查 %s（%s）", state, health["route"])
     log.info("浏览器｜%s 使用 CloakBrowser Chromium，配置 %s", publisher, profile)
     try:
         try:
@@ -266,6 +299,8 @@ def _cloak_browser_session(publisher: str, *, shared: bool = False):
                 "以及是否已运行 python -m cloakbrowser install。"
             ) from None
         try:
+            if health:
+                context._optica_health = health
             yield context
         finally:
             context.close()

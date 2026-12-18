@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from .permission_launcher import start_check
 from .permission_style import Banner, LimitCombo, MARKS, STYLE, icon
-from .permissions import FRESH, GOOD, HOME, Permissions
+from .permissions import DIMENSIONS, FRESH, GOOD, HOME, Permissions
 from . import ustc_consent
 from .ustc import SHARED_PUBLISHERS
 from .task_board import TaskBoard
@@ -128,6 +128,15 @@ def status_style(state):
     return f"background:{bg}; color:{fg}; border-radius:12px; font-size:12px; font-weight:600"
 
 
+def dimension_rows(item):
+    for axis, title in DIMENSIONS.items():
+        entry = item.get("dimensions", {}).get(axis, {})
+        value = entry.get("value", "未检测")
+        if entry.get("stale"):
+            value += " · 待复核"
+        yield title, value, stamp(entry["stamp"]) if entry.get("stamp") else "—"
+
+
 class Record(QPushButton):
     def __init__(self, win, pub):
         super().__init__()
@@ -202,6 +211,16 @@ class Record(QPushButton):
             note.append(stamp(item["stamp"]))
         if not task and item["observed"] in SOURCES:
             note.append(("上次" if state == "stale" else "") + SOURCES[item["observed"]])
+        breakdown = list(dimension_rows(item))
+        details = "\n".join("  ".join(row) for row in breakdown)
+        if not task and item.get("dimensions"):
+            detail = {k: v["value"] for k, v in item["dimensions"].items() if not v["stale"]}
+            if state == "network" and detail.get("network") == "验证域异常":
+                note = ["验证域连接异常", stamp(item["stamp"])]
+            elif state in ("denied", "limited"):
+                note = ["网站限制访问", stamp(item["stamp"])]
+            elif detail.get("article") == "单篇待核实":
+                note = ["单篇权益待核实", stamp(item["stamp"])]
         self.note.setText("  ·  ".join(note))
         if event:
             self.badge.setText("●  " + LIVE.get(event, "检查中"))
@@ -226,7 +245,7 @@ class Record(QPushButton):
             tip = "暂无代表页，请先通过清单导入该平台的文章"
         elif not allowed:
             tip = "平台限流，最早复核时间 " + stamp(item["deadline"])
-        self.setToolTip(tip)
+        self.setToolTip(tip + "\n\n" + details)
         self.login.setEnabled(allowed and not busy)
         self.check.setEnabled(allowed and not busy)
 
@@ -645,6 +664,16 @@ class Window(QWidget):
         box.addWidget(label("科大共享    /    " + status_text(item["state"]) + "    /    " + stamp(item["stamp"])))
         if item["state"] in EVIDENCE:
             box.addWidget(label(EVIDENCE[item["state"]], "color:#086c64"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        for i, (title, value, moment) in enumerate(dimension_rows(item)):
+            grid.addWidget(label(title, "color:#425c73"), i, 0)
+            tone = "#ae3741" if value.startswith(("访问受限", "连接异常", "验证域异常")) else (
+                "#98630e" if "待核实" in value or "待复核" in value else "#124560")
+            grid.addWidget(label(value, f"font-weight:600;color:{tone}"), i, 1)
+            grid.addWidget(label(moment, "color:#546d81"), i, 2)
+        grid.setColumnStretch(1, 1)
+        box.addLayout(grid)
         fixed = self.center.fixed_sample(pub)
         evidence = "订阅复核样本  ·  " + fixed["url"] if fixed else "暂无固定订阅样本，使用本批文章复核。"
         note = label(evidence, "color:#546d81")
@@ -683,7 +712,7 @@ class Window(QWidget):
 
         box.addWidget(scroller)
         box.addWidget(button("关闭", "", dialog.reject), 0, Qt.AlignRight)
-        dialog.resize(680, min(590, 240 + 50 * len(item["journals"])))
+        dialog.resize(680, min(680, 370 + 50 * len(item["journals"])))
         dialog.exec()
         dialog.deleteLater()
 

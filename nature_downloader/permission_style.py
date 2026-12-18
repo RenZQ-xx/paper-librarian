@@ -93,7 +93,7 @@ class Banner(QWidget):
 
 STYLE = """
 QWidget { color:#182f44; font-family:'Microsoft YaHei UI'; font-size:13px }
-QWidget#window,QDialog { background:#f3f6fa }
+QWidget#window,QWidget#tasks,QDialog { background:#f3f6fa }
 QWidget#queueBar { background:#e8f1f7 }
 QPushButton#section { color:#baf9e9; background:#1d4e59; border:1px solid #468981;
                        padding:5px 10px; border-radius:6px; font-weight:600 }

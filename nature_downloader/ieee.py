@@ -2,13 +2,13 @@ import re
 from time import perf_counter
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeout
 
 from .tabs import auxiliary_page
 from .access import Evidence, visible_controls
 from .pdf_viewer import native_pdf_batch,wait_for_pdf_response,read_native_pdf_download
 from .timing import measure
-from .resolver import Article, ieee_path
+from .resolver import Article, TaskError, ieee_path
 
 PDF_LABEL = re.compile(r"\bPDF\b", re.IGNORECASE)
 RESTRICTED = re.compile(r"^Sign in to Continue Reading$", re.IGNORECASE)
@@ -34,6 +34,10 @@ def ieee_institution_login_url(_article: Article) -> str:
     return f"https://ieeexplore.ieee.org/servlet/wayf.jsp?{query}"
 
 
+class ControlsMissing(TaskError):
+    code = "ieee_controls_missing"
+
+
 class IEEEAdapter:
     login_instructions = (
         "请在 IEEE Xplore 跳转到的科大统一身份认证页面完成机构登录。"
@@ -48,7 +52,10 @@ class IEEEAdapter:
         # Some migrated journals show a disabled PDF action instead of a
         # "Sign in to Continue Reading" control. It is never a download link.
         denied = page.locator('a[title="You do not have access to this PDF" i],button[title="You do not have access to this PDF" i]')
-        login.or_(reader).or_(denied).filter(visible=True).first.wait_for(state="visible", timeout=16000)
+        try:
+            login.or_(reader).or_(denied).filter(visible=True).first.wait_for(state="visible", timeout=16000)
+        except PlaywrightTimeout:
+            raise ControlsMissing("IEEE 页面加载后未出现阅读器、登录或权限提示。") from None
         restricted = bool(visible_controls(page, RESTRICTED)) or bool(denied.filter(visible=True).count())
         button = None
         if not restricted:
@@ -105,3 +112,34 @@ def read_ieee_pdf(page: Page, link: Locator, article: Article, verification_time
     finally:
         record.setdefault('status','error');record['elapsed_seconds']=round(perf_counter()-started,6)
         if metrics is not None:metrics.setdefault('pdf_attempts',[]).append(record)
+
+
+class DeliveryGuard:
+    """Count consecutive abnormal completions, including peer tabs already in flight."""
+    def __init__(self, report):
+        self.report = report
+        self.streak = 0
+
+    def observe(self, item):
+        metrics = item["metrics"]
+        if item["status"] != "error" or item.get("code") not in {"download_failed", "pdf_response_timeout", "ieee_controls_missing"}:
+            self.streak = 0
+            return False
+        if item.get("code") == "ieee_controls_missing":
+            metrics["ieee_controls"] = {"timeout": True}
+        elif metrics.get("access_kind") == "unknown":
+            item["code"] = "ieee_access_unknown"
+        elif metrics.get("pdf_attempts") and metrics.get("access_kind") in {"available", "open"}:
+            item["code"] = "ieee_reader_failure"
+        else:
+            self.streak = 0
+            return False
+        self.streak += 1
+        item["ieee_streak"] = self.streak
+        if self.streak >= 2:
+            self.report["serial_only"] = True
+        if self.streak >= 3:
+            self.report["stop_reason"] = "ieee_anomalies"
+            self.report["stop_index"] = item["index"]
+            return True
+        return False

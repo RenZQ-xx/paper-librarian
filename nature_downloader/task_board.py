@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .jobs import STATES, explanation, history, status_label
+from .jobs import paused, STATES, explanation, history, status_label
 from .permission_launcher import start_job
 from .permission_style import LimitCombo
 from .planner import ROUTES
@@ -143,6 +143,7 @@ class TaskBoard(QWidget):
         self.platform = ""
         self.filtered = []
         self.setObjectName("tasks")
+        self.setAttribute(Qt.WA_StyledBackground)
         box = QVBoxLayout(self)
         box.setContentsMargins(22, 16, 22, 16)
         box.setSpacing(12)
@@ -181,6 +182,7 @@ class TaskBoard(QWidget):
         status.addWidget(self.bar)
         self.line = label("", "color:#435f76")
         self.line.setMinimumWidth(1)
+        self.line.setWordWrap(True)
         status.addWidget(self.line)
         self.now = label("", "color:#006e62")
         self.now.setMinimumWidth(1)
@@ -194,9 +196,9 @@ class TaskBoard(QWidget):
         self.ieee_pages = LimitCombo()
         self.ieee_pages.setAccessibleName("IEEE 收尾下载页上限")
         for n in (1, 2, 3):
-            self.ieee_pages.addItem(f"IEEE 最多 {n} 页" + ("（实验）" if n == 3 else ""), n)
-        self.ieee_pages.setCurrentIndex(1)
-        self.ieee_pages.setToolTip("默认双页。三页为实验选项，实际同时下载数仍受任务总上限约束。")
+            self.ieee_pages.addItem(f"IEEE 最多 {n} 页" + ("（实验）" if n > 1 else ""), n)
+        self.ieee_pages.setCurrentIndex(0)
+        self.ieee_pages.setToolTip("默认单页。双页和三页为实验选项，连续异常自动降为单页，实际同时下载数仍受任务总上限约束。")
         self.ieee_pages.hide()
         self.tail.toggled.connect(self.ieee_pages.setEnabled)
         options = QHBoxLayout()
@@ -246,11 +248,12 @@ class TaskBoard(QWidget):
                 controls.addWidget(self.search, 1)
                 self.filter = LimitCombo()
                 self.filter.addItem("全部状态", "")
+                self.filter.addItem("未尝试", "paused")
                 for key, text in STATES.items():
                     self.filter.addItem(text, key)
                 self.filter.currentIndexChanged.connect(self.filter_rows)
                 controls.addWidget(self.filter)
-                self.articles = table(["编号", "文献 / 入口", "期刊", "平台", "状态", "说明"], [56,0,104,90,78,119])
+                self.articles = table(["编号", "文献 / 入口", "期刊", "平台", "状态", "说明"], [56,0,104,90,94,119])
                 self.articles.horizontalHeader().setMinimumSectionSize(48)
                 self.articles.cellDoubleClicked.connect(self.details)
                 lay.addWidget(self.articles)
@@ -390,7 +393,7 @@ class TaskBoard(QWidget):
             self.warning.hide()
             finish = bool(self.data["counts"].get("needs_action"))
             self.worker = start_job(self.root, finish=finish, workers=self.workers.currentData(), tail_parallel=self.tail.isChecked(),
-                                    ieee_tail_pages=self.ieee_pages.currentData() if not self.ieee_pages.isHidden() else 2,
+                                    ieee_tail_pages=self.ieee_pages.currentData() if not self.ieee_pages.isHidden() else 1,
                                     quantum_arxiv=self.quantum.isVisible() and self.quantum.isChecked())
             self.poll(None)
         except OSError as e:
@@ -431,8 +434,11 @@ class TaskBoard(QWidget):
         self.bar.setRange(0, max(1,d["executable"]))
         self.bar.setValue(counts["ok"])
         self.bar.setToolTip("已下载或校验复用 / 可执行条目")
+        paused_errors = Counter(r["status"] for r in d["results"] if paused(r))
+        untried = sum(paused_errors.values())
+        counts.subtract(paused_errors)
         self.line.setText(f"已下载 {counts['ok']} / {d['executable']}     ·     待补办 {counts['needs_action']}"
-                          f"     ·     失败 {counts['error']}     ·     搁置 {counts['held']}     ·     重复 {counts['duplicate']}")
+                          f"     ·     失败 {counts['error']}     ·     未尝试 {untried}     ·     搁置 {counts['held']}     ·     重复 {counts['duplicate']}")
         groups = defaultdict(list)
         for r in d["results"]:
             groups[r["publisher"]].append(r)
@@ -470,6 +476,15 @@ class TaskBoard(QWidget):
                 status, color = "已完成", COLORS["ok"]
             elif n["needs_action"] or n["error"]:
                 status = "待补办" if n["needs_action"] else "有失败"
+                codes = {r.get("code") for r in rows}
+                if codes & {"access_denied", "rate_limited"}:
+                    status = "访问受限"
+                elif "verification_network_error" in codes:
+                    status = "验证域异常"
+                elif any(r.get("pause_reason") == "ieee_anomalies" for r in rows):
+                    status = "连续异常"
+                elif "article_entitlement" in codes:
+                    status = "权益待核实"
                 color = COLORS["needs_action"] if n["needs_action"] else COLORS["error"]
             elif n["ready"] and n["ready"] + n["ok"] == total:
                 status = "公开入口" if kind == "public" else "本次已复核"
@@ -482,6 +497,7 @@ class TaskBoard(QWidget):
             journals = sorted({r["journal"] for r in rows if r.get("journal")})
             profile = "共用浏览器" if shared_browser(rows[0]) else "独立浏览器"
             tip = f"{pub} · {route} · {profile}\n"+"\n".join(journals)
+            tip += f"\n随平台暂停、未尝试 {sum(paused(r) for r in rows)} 篇"
             cell(self.platforms, i, 0, pub, tip=tip)
             cell(self.platforms, i, 1, status, color, tip)
             cell(self.platforms, i, 2, f"{n['ok']} / {total}" if kind != "held" else f"{total} 条")
@@ -508,12 +524,13 @@ class TaskBoard(QWidget):
             return "checking"
         if self.active and row["index"] == d.get("current") and row["status"] in ("pending","ready"):
             return "running" if d["phase"] == "downloading" else "checking"
-        return row["status"]
+        return "paused" if paused(row) else row["status"]
 
     def filter_rows(self):
         if not self.data:
             return
         query, status = self.search.text().strip().casefold(), self.filter.currentData()
+        refs = {r["index"]:r["ref"] for r in self.data["results"]}
         self.filtered = [r for r in self.data["results"]
                          if (not self.platform or r["publisher"] == self.platform)
                          and (not status or self.state(r) == status)
@@ -526,6 +543,8 @@ class TaskBoard(QWidget):
             title = r["title"] or r.get("citation") or r["url"] or "未识别题名"
             status = self.state(r)
             note = explanation(r)
+            if r.get("stopped_by") in refs:
+                note = f"因原编号 {refs[r['stopped_by']]} 暂停"
             hint = f"第 {r['index']} 条 · {r['publisher']} · {ROUTES[r['route']]}\n{title}\n{r['url']}\n{note}"
             for j, text in enumerate((r["ref"],title,r["journal"] or "—",r["publisher"],
                                       status_label(r, status),note)):
@@ -548,7 +567,7 @@ class TaskBoard(QWidget):
         body = QPlainTextEdit()
         body.setReadOnly(True)
         body.setPlainText("\n\n".join(str(t) for t in (
-            f"清单第 {r['index']} 条    原编号 {r['ref']}    {STATES.get(self.state(r))}",
+            f"清单第 {r['index']} 条    原编号 {r['ref']}    {status_label(r, self.state(r))}",
             f"来源 PDF 第 {r['reference_page']} 页" if r.get("reference_page") else "",
             r.get("citation"),
             r["title"],r["journal"],f"{r['publisher']}    {ROUTES[r['route']]}",

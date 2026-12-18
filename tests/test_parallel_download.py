@@ -89,7 +89,7 @@ class DeliveryTests(unittest.TestCase):
             page.wait_for_timeout(70 if url==fixtures.SPR else 310)
             return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
         with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
-            code,d=self.run_job(urls,4)
+            code,d=self.run_job(urls,4,ieee_tail_pages=2)
         self.assertEqual(code,0)
         self.assertEqual(Counter(visits),Counter(urls))
         self.assertEqual(d["peak_downloads"],4)
@@ -99,6 +99,40 @@ class DeliveryTests(unittest.TestCase):
             report=json.loads((self.out/"platforms"/pub/"batch-results.json").read_text("utf8"))
             self.assertEqual([r["index"] for r in report["results"]],list(range(1,7)))
             self.assertEqual(report["peak_article_workers"],2)
+
+    def test_ieee_default_serial_and_consecutive_unknown_stop(self):
+        from nature_downloader.resolver import TaskError
+        urls = [fixtures.SPR] + [fixtures.IEEE.replace("803071",str(800000+i)) for i in range(8)]
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            page.wait_for_timeout(120)
+            if url in urls[2:]:
+                metrics["access_kind"] = "unknown"
+                raise TaskError("unconfirmed")
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code, data = self.run_job(urls, 4)
+        self.assertEqual(code, 1)
+        self.assertNotIn("IEEE Xplore", data.get("tail_parallel", {}))
+        self.assertEqual(data["unattempted"], [6,7,8,9])
+        self.assertEqual(data["results"][4]["pause_reason"], "ieee_anomalies")
+
+    def test_ieee_multiple_tabs_drain_and_do_not_restart(self):
+        from nature_downloader.resolver import TaskError
+        urls = [fixtures.SPR] + [fixtures.IEEE.replace("803071",str(800000+i)) for i in range(10)]
+        visits = []
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            visits.append(url)
+            page.wait_for_timeout(160)
+            if url in urls[2:]:
+                metrics["access_kind"]="unknown"
+                raise TaskError("missing")
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code, data = self.run_job(urls, 3, ieee_tail_pages=2)
+        self.assertEqual(code, 1)
+        self.assertIn("IEEE Xplore", data["tail_parallel"])
+        self.assertTrue(5 <= len(visits) <= 6)
+        self.assertEqual(len(data["unattempted"]) + len(visits), len(urls))
 
     def test_tail_stop_drains_peer(self):
         urls = [fixtures.SPR] + [fixtures.APS.replace("052319", str(100000+i)) for i in range(6)]

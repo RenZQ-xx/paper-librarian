@@ -27,7 +27,7 @@ def open_panel():
     return True
 
 
-def start_job(root, source=None, *, lookup=False, lookup_titles=True, finish=False, workers=14, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2):
+def start_job(root, source=None, *, lookup=False, lookup_titles=True, finish=False, workers=14, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=1):
     """Import in a child process, or execute exactly the previously reviewed plan."""
     exe = Path(sys.executable)
     if os.name == "nt":
@@ -50,7 +50,7 @@ def start_job(root, source=None, *, lookup=False, lookup_titles=True, finish=Fal
             args.extend(["--download-workers", str(workers)])
             if not tail_parallel:
                 args.append("--no-tail-parallel")
-            elif ieee_tail_pages != 2:
+            elif ieee_tail_pages != 1:
                 args.extend(["--ieee-tail-pages", str(ieee_tail_pages)])
     with (root / "task.log").open("ab") as log:
         return subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,

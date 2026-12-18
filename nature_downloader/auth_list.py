@@ -78,6 +78,10 @@ def render(report, active=None, event=None, since=None, delivered=None, caption=
         elif "verification_network_error" in codes:
             result, tone = "验证服务连接失败，可重试", "warn"
             site = "连接失败"
+        elif "access_denied" in codes:
+            result, tone = "访问受限", "warn"
+        elif "article_entitlement" in codes and "authentication_required" not in codes and "browser_verification_required" not in codes:
+            result, tone = "单篇权益待核实", "warn"
         elif needs:
             result, tone = "待补办", "warn"
             if "browser_verification_required" in codes:

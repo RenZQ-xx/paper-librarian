@@ -135,7 +135,7 @@ def main(*, agent: bool = False) -> int:
         parser.add_argument("--quantum-arxiv", action="store_true",
                             help="Quantum 连接故障时向 OpenAlex 查询公开 DOI，验证 arXiv 作者版")
         parser.add_argument("--ieee-tail-pages", type=int, choices=(1,2,3),
-                            help="IEEE 收尾下载工作页上限，默认 2，3 为实验选项")
+                            help="IEEE 收尾下载工作页上限，默认 1，2 和 3 为实验选项")
         parser.add_argument("--no-tail-parallel", action="store_true", help="保持平台间并行，每个平台只用一个下载工作页")
         parser.add_argument("--download-workers", type=int, choices=range(1,15),
                             help="无人值守下载总并行上限，默认 14，设为 1 可串行")
@@ -239,7 +239,7 @@ def main(*, agent: bool = False) -> int:
                                  auth_workers=args.auth_workers or 14,
                                  sso_workers=args.sso_workers,
                                  planned=planned, lookup=args.lookup_index, lookup_titles=args.lookup_titles,
-                                 ieee_tail_pages=args.ieee_tail_pages or 2,
+                                 ieee_tail_pages=args.ieee_tail_pages or 1,
                                  download_workers=args.download_workers or 14, tail_parallel=not args.no_tail_parallel, quantum_arxiv=args.quantum_arxiv,
                                  interval=args.min_article_interval)
             if args.sciencedirect_bulk:

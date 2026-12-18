@@ -223,6 +223,9 @@ def process_article(
                 access = Access.NEEDS_AUTH
         if metrics is not None:
             metrics["access_kind"] = access.name.lower()
+            if article.publisher == "IEEE Xplore":
+                metrics["ieee_controls"] = dict(restricted=evidence.preview,
+                    institution_entry=evidence.institution_entry, pdf=evidence.pdf_button is not None)
             if check_only:
                 # Publisher citation metadata only. Never read form fields or login page text.
                 for field, tag in (("journal", "citation_journal_title"), ("title", "citation_title")):

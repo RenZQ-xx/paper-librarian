@@ -19,7 +19,7 @@ from .batch import execute_batch
 from .network import GatewayError, PDFNetworkError, network_error
 from .batch_policy import BatchSizeExceeded, check_batch_size
 from .batch_resume import reusable_items, retry_deadline, publication_info
-from .browser import AccessStopped, BrowserSessionBusy, BrowserUnavailable, BrowserVerificationRequired, browser_session
+from .browser import check_optica_health, VerificationNetworkError, AccessStopped, BrowserSessionBusy, BrowserUnavailable, BrowserVerificationRequired, browser_session
 from .optica_routes import public_url as optica_url
 from .report_io import write_report
 from .permissions import Permissions, PUBLIC, profile_for
@@ -100,6 +100,7 @@ class Sessions:
     """At most one foreground instance, shared across compatible platforms."""
     def __init__(self, stack, individual, extend_sso=False):
         self.stack = stack
+        self.optica_needed = False
         self.shared = set() if individual else set(SHARED_BROWSER)
         self.direct = not individual
         if extend_sso and not individual:
@@ -113,7 +114,8 @@ class Sessions:
         if self.active != key:
             self.close()
             try:
-                self.context = self.stack.enter_context(browser_session(publisher=publisher, shared=shared))
+                options = {"optica_needed": True} if shared and self.optica_needed and publisher != "Optica Publishing Group" else {}
+                self.context = self.stack.enter_context(browser_session(publisher=publisher, shared=shared, **options))
             except BrowserUnavailable:
                 if not shared:
                     raise
@@ -235,6 +237,20 @@ def _preflight(ctx, root, item, timeout, center=None, *, confirm_institution=Fal
     else:
         ctx._paper_preflight_control = controls
     try:
+        if item["publisher"] == "Optica Publishing Group":
+            health = vars(ctx).get("_optica_health")
+            if health:
+                item["verification_route"] = health["route"]
+                try:
+                    try:
+                        check_optica_health(ctx)
+                    except VerificationNetworkError:
+                        controls()
+                        ctx.pages[0].wait_for_timeout(1500)
+                        controls()
+                        check_optica_health(ctx, refresh=True)
+                finally:
+                    item["verification_health"] = health["state"]
         if lane:
             lane.open(reauthenticate)
         process_article(ctx, item["url"], root, resume, timeout, metrics=metrics, check_only=True,
@@ -317,16 +333,33 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
         else:
             dashboard.done(ctx, row, status)
 
+    sample = None
+    if publisher == "Springer Nature Link" and dashboard.center:
+        probe = dashboard.report.get("probes", {}).get(publisher, {})
+        if probe.get("access_kind") == "available":
+            sample = probe["url"]
+        else:
+            sample = next((r["url"] for r in group if r.get("checked") and
+                           r.get("access_kind") == "available"), None)
     code, summary, report = execute_batch(
         [r["url"] for r in selected], _group_dir(root, publisher, group[0].get("part", 1)), timeout,
         resume=any(r.get("reused") for r in selected), min_article_interval=interval,
         context=ctx, control_dir=root, on_article=on_article,
+        **({"subscription_sample": sample} if sample else {}),
         planned_platform=publisher if dashboard.manifest else None, cancel_check=cancel,
     )
     for result in report["results"]:
         row = selected[result["index"] - 1]
-        row.update({k: result[k] for k in ("status", "code", "path", "http_status") if k in result})
+        row.update({k: result[k] for k in ("status", "code", "path", "http_status", "subscription_probe", "ieee_streak") if k in result})
         row.update(publication_info(result.get("metrics", {})))
+        if result.get("index") == report.get("stop_index"):
+            row["pause_reason"] = report["stop_reason"]
+        if result.get("metrics", {}).get("ieee_controls"):
+            row["ieee_controls"] = result["metrics"]["ieee_controls"]
+        if result.get("reason") == "ip_download_timeout":
+            row["restriction_reason"] = result["reason"]
+        if result.get("verification_retry"):
+            row["delivery_retry"] = "verification_network_error"
         if result.get("deferred_retries"):
             row["delivery_retry"] = result["attempts"][0].get("code", "download_failed")
         if result.get("code") == "rate_limited" and report.get("retry_not_before_utc"):
@@ -340,10 +373,14 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
             dashboard.center.remember(row)
     if code == 130:
         raise KeyboardInterrupt
+    if report.get("verification_health"):
+        dashboard.report["optica_service"] = {k: report[k] for k in ("verification_health","verification_route") if k in report}
     failures = [selected[x["index"] - 1] for x in reversed(report["results"])
-                if x["status"] in {"needs_action", "error"}]
+                if x["status"] in {"needs_action", "error"} and x.get("code") != "article_entitlement"]
     stop = next((r for r in failures if r["status"] == "needs_action" or
                  r.get("code") in {"access_denied","rate_limited"}), failures[0] if failures else None)
+    if report.get("stop_index") and not any(r.get("code") in {"access_denied","rate_limited"} for r in failures):
+        stop = selected[report["stop_index"] - 1]
     for row in selected:
         if row["status"] == "ready":
             row.update(status="needs_action" if code == 2 else "error",
@@ -480,7 +517,7 @@ def _admit(group, gate):
 def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=False,
               preflight_only=False, individual=False, finish_auth=False, interval=0,
               extend_sso=False, open_auth_list=False, center=None, force=False, reauthenticate=False,
-              auth_workers=14, sso_workers=1, planned=False, lookup=False, lookup_titles=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=2) -> int:
+              auth_workers=14, sso_workers=1, planned=False, lookup=False, lookup_titles=False, download_workers=1, quantum_arxiv=False, tail_parallel=True, ieee_tail_pages=1) -> int:
     root = output_dir.resolve()
     report_path = root / "multi-results.json"
     report = dict(phase="preflight", status="running", results=[], cooldowns={},
@@ -505,6 +542,8 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
         for row in rows:
             if row.get("retry_not_before_utc"):
                 report["cooldowns"][row["publisher"]] = row["retry_not_before_utc"]
+        report["unattempted"] = [r["index"] for r in rows if r.get("stopped_by") or
+                                 r.get("blocked_by_sample") or r.get("code") == "platform_stopped"]
         write_report(report_path, report)
         dashboard.publish()
 
@@ -546,6 +585,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
             restore(groups["Quantum"],root)
         with ExitStack() as stack:
             sessions = Sessions(stack, individual, extend_sso)
+            sessions.optica_needed = any(r["status"] == "pending" for r in groups.get("Optica Publishing Group", []))
             if center:
                 for row in rows:
                     row["profile"] = profile_for(row["publisher"], sessions.shared)
@@ -584,7 +624,11 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                 if center and not force and not reauthenticate and any(r["status"] == "pending" for r in group):
                     fixed = center.fixed_sample(pub)
                     if fixed and pub != DGB:
-                        match = next((r for r in group if r["url"] == fixed["url"]), None)
+                        def matches_sample(row):
+                            url, sample = row["url"], fixed["url"]
+                            return url == sample or (url.startswith("https://doi.org/") and
+                                                     url.casefold() == sample.casefold())
+                        match = next((r for r in group if matches_sample(r)), None)
                         if match and match["status"] == "pending":
                             candidates.remove(match)
                             candidates.insert(0, match)
@@ -665,7 +709,7 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                                 log.info("固定样本未确认权限｜%s 改查本批论文。", pub)
                                 save()
                                 continue
-                            _block(group if isinstance(exc, AccessStopped) else
+                            _block(group if isinstance(exc, (AccessStopped, VerificationNetworkError)) else
                                    [r for r in group if r["status"] == "pending"], item)
                             save()
                             break
@@ -800,6 +844,8 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
     report["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
     save()
     result = {k: report[k] for k in ("status", "total", "downloaded", "ready", "deferred", "failed")}
+    result["unattempted"] = report["unattempted"]
+    result["entitlement_review"] = [r["index"] for r in rows if r.get("code") == "article_entitlement"]
     result["report_path"] = str(report_path)
     for key in ("withdrawn", "historical"):
         if report.get(key):
@@ -809,7 +855,12 @@ def _run_multi(source: Path, output_dir: Path, timeout: float | None, *, resume=
                       task_path=str(root / "task.json"))
     if dashboard.available:
         result["auth_list_path"] = str(dashboard.path)
-    if report["deferred"]:
-        log.info("集中补办｜以下清单序号需要人工处理：%s", report["deferred"])
+    if result["unattempted"]:
+        log.info("随平台暂停｜%d 篇未尝试。", len(result["unattempted"]))
+    if result["entitlement_review"]:
+        log.info("单篇权益待核实｜平台样本可访问，清单序号 %s", result["entitlement_review"])
+    manual = sorted(set(report["deferred"]) - set(result["unattempted"]) - set(result["entitlement_review"]))
+    if manual:
+        log.info("集中补办｜以下清单序号需要人工处理：%s", manual)
     print(json.dumps(result), flush=True)
     return code

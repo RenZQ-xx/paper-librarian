@@ -987,6 +987,39 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(item["metrics"]["pdf_attempts"][-1]["transport"],"cloakbrowser_native")
         self.assertEqual(self.server.hits[OPTICA_SUPPLEMENT],0)
 
+    def test_optica_alternating_tabs_preserve_pdf_identity_and_cleanup(self):
+        from nature_downloader.batch import execute_batch
+        open_url = self.origin + OPTICA_OPEN_ARTICLE
+        sub_url = self.origin + OPTICA_SUB_ARTICLE
+        writer = PdfWriter()
+        writer.add_blank_page(width=320, height=200)
+        stream = BytesIO()
+        writer.write(stream)
+        alternate = stream.getvalue()
+        self.assertNotEqual(self.server.pdf, alternate)
+        with (
+            patch("nature_downloader.resolver.optica_path", self.local_path),
+            patch("nature_downloader.optica.optica_path", self.local_path),
+            patch("nature_downloader.batch.resolve_input", side_effect=lambda value:value),
+            patch.dict("os.environ", {"PAPER_LIBRARIAN_OPTICA_TABS":"compare"}),
+            sync_playwright() as playwright,
+            playwright.chromium.launch_persistent_context(self.profile, headless=False) as context,
+            patch("nature_downloader.batch.browser_session", return_value=nullcontext(context)),
+        ):
+            context.add_cookies([dict(name="optica_verified", value="yes", url=self.origin)])
+            context.route("**/directpdfaccess/session/" + OPTICA_SUB_URI + ".pdf",
+                          lambda route: route.fulfill(content_type="application/pdf", body=alternate))
+            for order in ([open_url, sub_url], [sub_url, open_url]):
+                folder = self.output / ("open-first" if order[0] == open_url else "subscription-first")
+                code, _, report = execute_batch(order, folder, None)
+                self.assertEqual(code, 0, report)
+                self.assertEqual([r["metrics"]["tab_mode"] for r in report["results"]], ["new", "reuse"])
+                for row in report["results"]:
+                    self.assertEqual(Path(row["path"]).read_bytes(),
+                                     alternate if row["url"] == sub_url else self.server.pdf)
+                self.assertEqual([p.url for p in context.pages], ["about:blank"])
+        self.assertEqual(self.server.hits[OPTICA_SUPPLEMENT], 0)
+
     def test_optica_wrong_doi_is_rejected_before_pdf_request(self):
         with (
             patch("nature_downloader.resolver.optica_path",self.local_path),

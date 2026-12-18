@@ -36,6 +36,9 @@ class TailQueue:
 
     def consume(self, tab):
         while self.items and not self.stopped:
+            # Retire assistants after draining their assigned document. The primary continues.
+            if self.report.get("serial_only") and tab is not self.primary:
+                break
             self.check()
             item = self.items.popleft()
             self.inflight += 1
@@ -51,7 +54,7 @@ class TailQueue:
 
     def launch(self, loop, ieee_tail_pages):
         limit = ieee_tail_pages if self.publisher == "IEEE Xplore" else 2
-        if self.started >= limit - 1 or self.stopped or not self.items or not self.report["new_downloads"]:
+        if self.report.get("serial_only") or self.started >= limit - 1 or self.stopped or not self.items or not self.report["new_downloads"]:
             return False
         self.started += 1
         self.busy += 1
@@ -82,6 +85,7 @@ class TailQueue:
             self.busy -= 1
 
     def run(self, page):
+        self.primary = page
         registry = self.ctx._paper_tail
         registry[self.publisher] = self
         try:
@@ -99,7 +103,7 @@ class TailQueue:
         return self.report["status"] != "running"
 
 
-def schedule(publishers, shared, context, limit, deliver, update, check_cancel, *, tail_parallel=True, ieee_tail_pages=2):
+def schedule(publishers, shared, context, limit, deliver, update, check_cancel, *, tail_parallel=True, ieee_tail_pages=1):
     """Pump one shared Playwright dispatcher. Independent profiles own their thread.
 
     deliver(pub, ctx_or_none, notify, cancelled) owns its rows. No browser

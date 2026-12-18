@@ -29,6 +29,40 @@ FAILURES = {"verification_network_error": "network", "network_connection_error":
             "gateway_error": "network", "pdf_response_timeout": "network"}
 
 
+DIMENSIONS = {"identity": "机构认证", "network": "网络连接", "verification": "网站验证", "article": "最近单篇权益"}
+
+
+def observations(row):
+    """Only update the dimensions actually observed, independently of the overall badge."""
+    if any(row.get(k) for k in ("skipped", "reused", "stopped_by", "blocked_by_sample")):
+        return {}
+    result = {}
+    code, kind = row.get("code"), row.get("access_kind")
+    if row.get("login_confirmed") or row.get("institution_confirmed"):
+        result["identity"] = "已确认"
+    elif code == "authentication_required":
+        result["identity"] = "登录待核实"
+    if code == "article_entitlement":
+        result.update(article="单篇待核实", network="已连接", verification="未见拦截")
+    elif code == "verification_network_error":
+        result.update(network="验证域异常", verification="未完成")
+    elif FAILURES.get(code) == "network":
+        result["network"] = "连接异常"
+    elif code == "browser_verification_required":
+        result["verification"] = "需人工验证"
+    elif code in {"access_denied", "rate_limited"}:
+        result["verification"] = "访问受限"
+    elif code in ("ieee_access_unknown", "ieee_controls_missing", "ieee_reader_failure"):
+        result["article"] = "权限信号不足" if code != "ieee_reader_failure" else "阅读器未交付"
+    elif code == "authentication_required":
+        result.update(network="已连接", article="要求登录")
+    elif not code and (row.get("checked") or row.get("status") == "ok"):
+        result.update(network="已连接", verification="未见拦截")
+        if kind in {"open", "available"}:
+            result["article"] = "公开" if kind == "open" else "可访问"
+    return result
+
+
 class Busy(TaskError):
     code = "permission_center_busy"
 
@@ -77,6 +111,9 @@ class Permissions:
             CREATE TABLE IF NOT EXISTS observation (
                 pub TEXT, profile TEXT, journal TEXT, state TEXT, stamp REAL, deadline REAL,
                 PRIMARY KEY(pub,profile,journal));
+            CREATE TABLE IF NOT EXISTS dimension (
+                pub TEXT, profile TEXT, axis TEXT, value TEXT, stamp REAL,
+                PRIMARY KEY(pub,profile,axis));
             CREATE TABLE IF NOT EXISTS sample (
                 pub TEXT, journal TEXT, url TEXT, kind TEXT, stamp REAL, PRIMARY KEY(pub,journal));
             CREATE TABLE IF NOT EXISTS article_access (
@@ -162,7 +199,7 @@ class Permissions:
         url = row.get("url", "")
         kind = row.get("access_kind", "")
         code = row.get("code")
-        if row.get("reused") or row.get("stopped_by"):
+        if row.get("reused") or row.get("stopped_by") or row.get("blocked_by_sample"):
             return
         now = time()
         state = FAILURES.get(code)
@@ -178,6 +215,8 @@ class Permissions:
         deadline = row.get("retry_not_before_utc")
         until = datetime.fromisoformat(deadline).timestamp() if deadline else 0
         with self.db() as db:
+            db.executemany("INSERT OR REPLACE INTO dimension VALUES(?,?,?,?,?)",
+                           [(pub, profile, key, value, now) for key, value in observations(row).items()])
             self._learn(db, row)
             if public_sample(url) and code != "unsupported_url":
                 db.execute("""INSERT INTO sample VALUES(?,?,?,?,?) ON CONFLICT(pub,journal)
@@ -185,6 +224,9 @@ class Permissions:
                     WHERE excluded.kind='available' OR sample.kind!='available'""",
                     (pub, journal, url, kind, now))
             if not state:
+                return
+            if code == "article_entitlement":
+                # An individual restriction cannot revoke an observed platform login.
                 return
             for label in {journal, ""}:
                 old = db.execute("SELECT * FROM observation WHERE pub=? AND profile=? AND journal=?",
@@ -338,6 +380,7 @@ class Permissions:
         with self.db() as db:
             live = db.execute("SELECT * FROM live").fetchone()
             ob = {(r["pub"],r["profile"],r["journal"]): r for r in db.execute("SELECT * FROM observation")}
+            axes = {(r["pub"],r["profile"],r["axis"]): r for r in db.execute("SELECT * FROM dimension")}
             samples = list(db.execute("SELECT pub,journal FROM sample WHERE kind!='retired' ORDER BY journal"))
         task = None
         if live:
@@ -364,7 +407,21 @@ class Permissions:
                     if info["state"] in {"login_needed","verify","denied","limited"} and status["state"] in GOOD:
                         status["state"] = "stale"
                     return status
-                items.append(dict(pub=pub, profile=profile, default=profile==default, public=pub in PUBLIC, browser_only=pub in BROWSER_ONLY,
+                # Older installations have only one aggregate observation. Migrate
+                # only the fact it proves, retaining its time instead of refreshing it.
+                old = ob.get((pub, profile, ""))
+                prior = {"denied": ("verification", "访问受限"), "limited": ("verification", "访问受限"),
+                         "verify": ("verification", "需人工验证"), "network": ("network", "连接异常"),
+                         "login": ("identity", "已确认"), "login_needed": ("identity", "登录待核实"),
+                         "open": ("article", "公开"), "available": ("article", "可访问")}
+                dimensions = {}
+                for key in DIMENSIONS:
+                    entry = axes.get((pub, profile, key))
+                    value, stamp = (entry["value"], entry["stamp"]) if entry else ("未检测", 0)
+                    if not entry and old and old["state"] in prior and prior[old["state"]][0] == key:
+                        value, stamp = prior[old["state"]][1], old["stamp"]
+                    dimensions[key] = dict(value=value, stamp=stamp, stale=bool(stamp and not 0 <= time()-stamp < FRESH))
+                items.append(dict(pub=pub, dimensions=dimensions, profile=profile, default=profile==default, public=pub in PUBLIC, browser_only=pub in BROWSER_ONLY,
                                   observed=ob[pub,profile,""]["state"] if (pub,profile,"") in ob else "unknown",
                                   optional=pub in EXTENDED_SHARED, pilot=pub in EXTENDED_SHARED,
                                   sample=bool(names), journals=[dict(name=j, sample=j in names,

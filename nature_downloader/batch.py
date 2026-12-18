@@ -1,4 +1,5 @@
 import json
+import os
 import logging
 from contextlib import contextmanager, nullcontext, ExitStack
 from datetime import datetime, timezone,timedelta
@@ -9,8 +10,9 @@ from playwright.sync_api import Error
 
 from .auth import AuthenticationRequired
 from .aps_routes import APSRoutes
-from .browser import AccessStopped, BrowserVerificationRequired, browser_session
+from .browser import check_optica_health, AccessStopped, BrowserVerificationRequired, browser_session
 from .downloader import PDFNetworkError
+from .ieee import DeliveryGuard
 from .network import ExpiredPDFLink, GatewayError, ReaderTimeout, network_error
 from .optica_routes import OpticaRoutes, input_doi
 from .sciencedirect_routes import ScienceDirectRoutes,input_doi as sciencedirect_input_doi
@@ -47,7 +49,7 @@ def run_batch(input_file: Path, output_dir: Path, auth_timeout: float | None, *,
 def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: float | None, *,
                   resume: bool = False, min_article_interval: float = 0,
                   context=None, control_dir: Path | None = None, on_article=None,
-                  planned_platform: str | None = None, cancel_check=None, expected_dois=None) -> tuple[int, dict, dict]:
+                  planned_platform: str | None = None, cancel_check=None, expected_dois=None, subscription_sample=None) -> tuple[int, dict, dict]:
     """Execute one platform, optionally borrowing the mixed run's managed session."""
     controls = control_dir or output_dir
     report_path = output_dir.resolve() / "batch-results.json"
@@ -141,9 +143,11 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
             reused = {i:r for i,r in reused.items()
                       if r["metrics"].get("article_doi")==expected_dois.get(urls[i-1])}
         report['results']=list(reused.values())
+        compare_tabs = (publisher == "Optica Publishing Group" and auth_timeout is None
+                        and not min_article_interval and os.getenv("PAPER_LIBRARIAN_OPTICA_TABS") == "compare")
         report.update(total=len(urls), publisher=publisher, output_dir=str(output_dir.resolve()),
                       resume=resume,min_article_interval_seconds=min_article_interval,
-                      page_policy="new_page_per_article_shared_context" if publisher == "Optica Publishing Group" else "reuse_one_page",
+                      page_policy="alternating_optica" if compare_tabs else "new_page_per_article_shared_context" if publisher == "Optica Publishing Group" else "reuse_one_page",
                       optimization_version=6 if publisher=="ScienceDirect" else 4 if publisher=="Optica Publishing Group" else 1 if publisher in EXTENDED_PUBLISHERS else 3,
                       pdf_timeout_ms=[30000] if publisher=='IEEE Xplore' else [15000] if publisher=='IOPscience' else [15000,30000,60000],
                       pdf_count_definition="PDF 交付尝试数；每次交付可包含页面跳转和多个资源请求，不等于底层 HTTP 请求数。",
@@ -177,6 +181,11 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
             native = True
         session = nullcontext(context) if context is not None else _batch_browser(publisher,batch_metrics)
         with session as context, native_pdf_batch(context,enabled=native), ExitStack() as pages:
+            if publisher == "Optica Publishing Group":
+                health = vars(context).get("_optica_health")
+                if health:
+                    report["verification_route"] = health["route"]
+                    report["verification_health"] = health["state"]
             def release_page():
                 if not page.is_closed():
                     try:
@@ -197,9 +206,42 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                     page._optica_http_cache_cleared=True
             last_new = max((i for i in range(1,len(urls)+1) if i not in reused),default=0)
             optica_page_used=False
+            reuse_next=False
             last_article_started=None
+            guard = DeliveryGuard(report) if publisher == "IEEE Xplore" else None
+            def check_subscription(item, tab):
+                # A chapter or a back issue may have independent subscription rights.
+                samples = [r["url"] for r in reversed(report["results"]) if r["status"] == "ok"
+                           and r.get("metrics", {}).get("access_kind") == "available"]
+                samples.append(subscription_sample)
+                sample = next((v for v in samples if v and v.casefold() != item["url"].casefold()
+                               and browser_publisher(v) == publisher), None)
+                if not sample or tab.is_closed():
+                    return False
+                check_cancellation()
+                evidence = {}
+                try:
+                    process_article(context, sample, output_dir.resolve(), manual_resume, None,
+                                    check_only=True, metrics=evidence, page=tab,
+                                    expected_doi=generic_input_doi(sample))
+                except AccessStopped as exc:
+                    item.update(status="needs_action" if isinstance(exc, BrowserVerificationRequired) else "error",
+                                code=exc.code, message=str(exc))
+                    for field in ("response_host", "retry_after_seconds", "http_status", "reason"):
+                        if getattr(exc, field, None) is not None:
+                            item[field] = getattr(exc, field)
+                    if item.get("retry_after_seconds") is not None:
+                        report["retry_not_before_utc"] = (datetime.now(timezone.utc) +
+                            timedelta(seconds=item["retry_after_seconds"])).isoformat()
+                    return False
+                except (TaskError, Error) as exc:
+                    item["subscription_probe"] = getattr(exc, "code", "browser_error")
+                    return False
+                item["subscription_probe"] = evidence.get("access_kind", "unknown")
+                return item["subscription_probe"] == "available"
+
             def perform(item: dict, *, deferred: bool = False, worker=None) -> bool:
-                nonlocal page,optica_page_used,last_article_started
+                nonlocal page,optica_page_used,last_article_started,reuse_next
                 check_cancellation()
                 item_started = monotonic()
                 url = item["url"]
@@ -215,7 +257,10 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                                 page.wait_for_timeout(min(.5,remaining)*1000)
                 last_article_started=monotonic()
                 if publisher == "Optica Publishing Group":
-                    if optica_page_used:
+                    reuse = compare_tabs and reuse_next and not deferred and not page.is_closed()
+                    metrics["tab_mode"] = "reuse" if reuse else "new"
+                    reuse_next = False
+                    if optica_page_used and not reuse:
                         with measure(metrics,"page_reset_seconds"):
                             if not page.is_closed():
                                 page.close()
@@ -230,7 +275,8 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                     optica_page_used=True
                 tab = worker if worker is not None else page
                 tab._paper_continue = (not deferred and item["index"] < last_new
-                                        and not min_article_interval and publisher != "Optica Publishing Group")
+                                        and not min_article_interval and (publisher != "Optica Publishing Group"
+                                        or (compare_tabs and metrics["tab_mode"] == "new")))
                 metrics["route_cache_hit"] = destination != url
                 log.info("%s｜%d/%d %s", "批末补试" if deferred else "批量", item["index"], len(urls), url)
                 outcome = {"phase": "batch_end" if deferred else "main"}
@@ -240,11 +286,16 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                 if on_article:
                     on_article(item["index"], None)
                 try:
+                    if publisher == "Optica Publishing Group":
+                        check_optica_health(context, refresh=bool(item.get("verification_retry")))
                     path = process_article(context, destination, output_dir.resolve(), manual_resume,
                                            auth_timeout, lambda:authenticated(metrics), metrics=metrics, page=tab,
                                            pdf_timeouts=(60000,) if deferred else None,
                                            expected_doi=expected_dois[url] if expected_dois else doi_from_input(url) if publisher in {"Optica Publishing Group","ScienceDirect"}|EXTENDED_PUBLISHERS else None)
                     item.update(status="ok", path=str(path))
+                    if compare_tabs:
+                        reuse_next = bool(metrics.get("continued_directly") and metrics.get("article_doi")
+                                          and metrics.get("pdf_sha256") and metrics["tab_mode"] == "new")
                     item.pop("code", None)
                     item.pop("message", None)
                     if metrics.get("article_url"):
@@ -256,6 +307,11 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                 except (AuthenticationRequired, BrowserVerificationRequired) as exc:
                     item.update(status="needs_action", code=exc.code, message=str(exc))
                     stop = True
+                    if (publisher == "Springer Nature Link" and isinstance(exc, AuthenticationRequired)
+                            and auth_timeout is None and check_subscription(item, tab)):
+                        item.update(code="article_entitlement", message="订阅样本仍可访问，本篇权益待核实。")
+                        log.info("Springer｜订阅样本可访问，仅暂缓第 %d 篇。", item["index"])
+                        stop = False
                 except AccessStopped as exc:
                     item.update(status="error", code=exc.code, message=str(exc))
                     for field in ("response_host", "retry_after_seconds", "http_status", "reason"):
@@ -271,7 +327,7 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                         exc,(PDFNetworkError,ExpiredPDFLink,ReaderTimeout,GatewayError)) and exc.retryable
                     if isinstance(exc, GatewayError):
                         outcome["http_status"] = exc.http_status
-                    stop = tab.is_closed() or (publisher == "Optica Publishing Group" and exc.code in {"unsupported_url","page_not_ready"})
+                    stop = tab.is_closed() or (publisher == "Optica Publishing Group" and exc.code in {"unsupported_url","page_not_ready","verification_network_error"})
                 except Error as exc:
                     item.update(status="error", code="browser_error", message="浏览器操作中断。")
                     classified=network_error(exc)
@@ -282,6 +338,11 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                         item.update(code=classified.code,message='论文页面连接暂时中断或超时。',
                                     retryable_network_failure=True,retryable_delivery_failure=True)
                     stop = tab.is_closed() or not context.pages
+                if guard and guard.observe(item):
+                    log.warning("IEEE｜连续三次无法确认权限或交付 PDF，暂停新请求。")
+                    stop = True
+                elif guard and guard.streak == 2:
+                    log.warning("IEEE｜连续两次异常，本批余下工作仅保留单页。")
                 duration = monotonic() - item_started
                 item["elapsed_seconds"] = round(item.get("elapsed_seconds", 0) + duration, 3)
                 outcome.update(status=item["status"], elapsed_seconds=round(duration, 3))
@@ -320,6 +381,20 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                                     message="Quantum 连续两次无法建立连接，暂缓本篇。")
                     else:
                         stop = perform(item)
+                        if (publisher == "Optica Publishing Group" and auth_timeout is None
+                                and item.get("code") == "verification_network_error"
+                                and not item["metrics"].get("pdf_attempts") and context.pages):
+                            # Resume only the original paper, never a form or an in-flight PDF.
+                            log.info("Optica｜验证服务连接中断，5 秒后仅复查一次。")
+                            for _ in range(10):
+                                check_cancellation()
+                                context.pages[0].wait_for_timeout(500)
+                            item["verification_retry"] = True
+                            item["metrics"] = {}
+                            stop = perform(item)
+                            report["verification_health"] = vars(context).get("_optica_health", {}).get("state", "unknown")
+                            if item.get("code") == "verification_network_error":
+                                report["verification_health"] = "network"
                         if (publisher == "Quantum" and planned_platform and
                                 item.get("code") in ("network_timeout","network_connection_error")
                                 and not item["metrics"].get("landing")):
@@ -346,7 +421,8 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                             stopped = True
                             break
             if not stopped:
-                report["status"] = "ok" if report["downloaded"] == len(urls) else "partial"
+                report["status"] = ("needs_action" if any(r["status"] == "needs_action" for r in report["results"])
+                                    else "ok" if report["downloaded"] == len(urls) else "partial")
             report["phase"] = "stopped" if stopped else "complete"
             if not page.is_closed():
                 with measure(batch_metrics, "page_close_seconds"):
