@@ -43,6 +43,47 @@ class Planning(unittest.TestCase):
         self.assertNotIn("private", json.dumps(r))
         self.assertEqual([x["code"] for x in r[5:]], ["unsupported","index","ambiguous"])
 
+    def test_conflicting_identifier_holds_both_and_keeps_other_work(self):
+        from nature_downloader.jobs import explanation, groups_for, status_label
+        source = self.root/"conflicts.csv"
+        source.write_text("序号,题名,刊物或来源,DOI\n"
+                          "95,First paper,Test Journal,10.1103/PhysRevA.77.052319\n"
+                          "96,Other entry,Nature,10.1038/nature01939\n"
+                          "497,Another paper,Test Journal,10.1103/physreva.77.052319\n", "utf8")
+        root = self.root/"job"
+        data = prepare(source, root, self.center)
+        self.assertEqual((data["executable"], data["platforms"], data["parts"]), (1, 1, 1))
+        self.assertEqual(list(groups_for(data)), ["Nature"])
+        a, _, b = data["results"]
+        self.assertEqual(a["journal"], "Test Journal")
+        for row, peer in ((a, 3), (b, 1)):
+            self.assertEqual((row["status"], row["code"]), ("held", "identifier_conflict"))
+            self.assertNotIn("duplicate_of", row)
+            self.assertNotIn("part", row)
+            self.assertEqual(row["conflict_with"], peer)
+            self.assertIn("题名", explanation(row))
+            self.assertIn("冲突", status_label(row, row["status"]))
+        self.assertIn("冲突", (root/"任务清单.csv").read_text("utf-8-sig"))
+        self.assertEqual(prepare(root/"task-plan.json", root, self.center, resume=True), data)
+
+    def test_conflict_does_not_depend_on_order_or_untitled_rows(self):
+        doi = "10.1038/nature01939"
+        for titles in (["", "Study I", "Study II"], ["Study II", "Study I", "Study II", ""]):
+            rows = self.rows("title,doi\n" + "".join(f"{s},{doi}\n" for s in titles), ".csv")
+            self.assertTrue(all(r.get("code") == "identifier_conflict" for r in rows))
+        rows = self.rows("1. First study " + doi + "\n2. Another study " + doi)
+        self.assertEqual([r["status"] for r in rows], ["held", "held"])
+
+    def test_cosmetic_title_variations_and_arxiv_versions(self):
+        rows = self.rows("title,arxiv id\n"
+                         "A Two-Party Protocol,quant-ph/0109028v1\n"
+                         "A  TWO–PARTY protocol.,quant-ph/0109028v1\n"
+                         "A different title,quant-ph/0109028v3\n", ".csv")
+        self.assertEqual([r["status"] for r in rows], ["pending", "duplicate", "pending"])
+        self.assertEqual(rows[1]["duplicate_of"], 1)
+        rows = self.rows("title,doi\nSame,10.1038/nature01939\nSame,10.1103/PhysRevA.77.052319", ".csv")
+        self.assertTrue(all(r["status"] == "pending" for r in rows))
+
     def test_formats_and_whole_platform(self):
         rows = self.rows("编号,标题,期刊,DOI\n"+"\n".join(
             f"C{i},Title,Journal,10.1088/0305-4470/39/16/{i:03d}" for i in range(1,23)), ".csv")

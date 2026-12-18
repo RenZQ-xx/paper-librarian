@@ -42,6 +42,8 @@ def _reason(row):
         return f"{source} · 正式版"
     if row.get("fallback_url") and row["status"] == "ok":
         return "arXiv 作者版 · 已核对期刊 DOI"
+    if row.get("code") == "identifier_conflict":
+        return f"与清单第 {row['conflict_with']} 条入口相同，组内题名不一致。请核对标识符后重新导入"
     if row.get("duplicate_of"):
         return f"同清单第 {row['duplicate_of']} 条，仅下载一次"
     if row.get("skipped"):
@@ -60,6 +62,8 @@ def _reason(row):
 
 
 def status_label(row, status):
+    if row.get("code") == "identifier_conflict":
+        return "入口冲突"
     if row.get("code") == "arxiv_withdrawn":
         return "已撤回"
     return STATES.get(status, status)

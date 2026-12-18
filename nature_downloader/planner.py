@@ -1,11 +1,12 @@
 """Turn a bibliography into a stable, reviewable list of public article routes."""
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
 import re
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit, unquote
 
 from .article_routes import BATCH_PUBLISHERS
@@ -24,7 +25,7 @@ DOI_TOKEN = re.compile(r"(?i)(?<!\S)(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.
 HEADERS = {
     "ref": ("ref", "原编号", "编号", "序号", "id", "key"),
     "title": ("title", "标题", "论文标题", "题名", "原文引文", "reference", "citation"),
-    "journal": ("journal", "期刊", "期刊名", "刊名", "venue", "container-title", "booktitle"),
+    "journal": ("journal", "期刊", "期刊名", "刊名", "刊物或来源", "venue", "container-title", "booktitle"),
     "url": ("url", "链接", "网址", "论文链接", "复测输入", "link"),
     "doi": ("doi", "doi链接", "doi link"),
     "arxiv": ("arxiv", "arxiv id", "eprint"),
@@ -225,6 +226,41 @@ def _key(url):
     return url.casefold()
 
 
+def _title_key(value):
+    """Ignore formatting, but keep numbers, formulas and version-specific words."""
+    title = unicodedata.normalize("NFC", value).casefold()
+    title = re.sub(r"[‐‑‒–—]", "-", title)
+    title = " ".join(title.split()).strip(" .。:：,，;；-")
+    if not any(c.isalnum() for c in title) or ARXIV_ID.fullmatch(title):
+        return ""
+    return title
+
+
+def _classify_entries(entries):
+    """Decide only after seeing all titles, including those after a bare DOI."""
+    counts = Counter()
+    for group in entries.values():
+        titles = {}
+        for row in group:
+            key = _title_key(row["title"])
+            if key:
+                titles.setdefault(key, row["index"])
+        if len(titles) > 1:
+            # A mistaken identifier can be on either row.
+            first, second = list(titles)[:2]
+            for row in group:
+                peer = second if _title_key(row["title"]) == first else first
+                row.update(status="held", route="held", publisher="入口待解决",
+                           code="identifier_conflict", conflict_with=titles[peer])
+            continue
+        primary = group[0]
+        primary.update(status="pending", part=1)
+        counts[primary["publisher"]] += 1
+        for row in group[1:]:
+            row.update(status="duplicate", duplicate_of=primary["index"], code="duplicate")
+    return counts
+
+
 def _read(path, fallback):
     try:
         return json.loads(path.read_text("utf-8-sig"))
@@ -271,7 +307,7 @@ def plan(source, *, catalog=None, progress=None, lookup=False):
         raise TaskError("无法解析文献清单，请检查文件格式。") from exc
     if not inputs:
         raise TaskError("清单里没有文献条目。")
-    seen, counts, rows = {}, Counter(), []
+    entries, rows = defaultdict(list), []
     catalog = catalog or {}
     if lookup:
         _lookup_indexes(inputs, catalog)
@@ -317,21 +353,16 @@ def plan(source, *, catalog=None, progress=None, lookup=False):
                        "browser" if pub in BROWSER_ONLY else "shared" if pub in SHAREABLE else "individual")
             if pub == "IOPscience" and LEGACY_AAS_DOI.fullmatch(urlsplit(url).path):
                 row["match"] = "旧版 DOI，执行时核对出版平台"
-            key = _key(url)
-            if key in seen:
-                row.update(status="duplicate", duplicate_of=seen[key], code="duplicate")
-            else:
-                seen[key] = i
-                counts[pub] += 1
-                row.update(status="pending", part=1)
+            entries[_key(url)].append(row)
             break
         else:
             row["code"] = reason
             if reason == "ambiguous":
                 body = " ".join(record.get(k,"") for k in ("doi","url","text","title"))
                 row["url"] = " · ".join(dict.fromkeys(_trim(d.split("?")[0]) for d in DOI.findall(body)))[:600]
+    counts = _classify_entries(entries)
     return dict(version=2, name=source.stem, created=datetime.now(timezone.utc).isoformat(),
-                total=len(rows), executable=len(seen), platforms=len(counts),
+                total=len(rows), executable=sum(counts.values()), platforms=len(counts),
                 parts=len(counts), results=rows)
 
 
