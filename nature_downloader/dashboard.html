@@ -1,0 +1,83 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">$refresh
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文献员 · 下载仪表盘</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#19374a;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1190px;padding:23px 30px 38px;margin:auto}header,nav,.flex,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:20px;letter-spacing:.5px}h1:before{content:"";display:inline-block;background:linear-gradient(90deg,#107d76 30%,transparent 30% 40%,#107d76 40% 64%,transparent 64% 74%,#dfa04a 74%);width:22px;height:19px;vertical-align:-2px;margin-right:11px}h2{font-size:17px}
+small,footer,.dim{font-size:13px;color:#536d7f}small{display:block;font-weight:400}section{margin:20px 0 13px;background:#12394c;color:white;border-radius:14px;padding:19px 25px;display:flex;gap:22px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+nav{justify-content:start;font-size:13px;gap:22px;color:#b4cad3}nav span{padding-bottom:5px}nav .selected{color:#95f4da;border-bottom:2px solid #65d4ba}
+strong{display:block;font-size:23px;margin:10px 0 4px}section p{color:#e1ecf2}section.wait{background:#634420}section.wait nav .selected{color:#ffe0a7;border-color:#ffe0a7}section div:first-child{flex:1;min-width:240px;overflow-wrap:anywhere}
+.ring{background:conic-gradient(#63ddba $percent%,#35596a 0);width:94px;height:94px;border-radius:50%;display:grid;place-items:center}
+.ring span{width:80px;height:80px;border-radius:50%;background:#12394c;display:grid;align-content:center;text-align:center;font-size:21px;font-weight:600}.ring small{color:#b4cad3;font-size:12px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:13px}.card,article{background:#fff;border:1px solid #dce6ea;border-radius:12px}
+.card{padding:13px 17px;color:#436072}.card b{display:block;font-size:26px;color:#15384f;margin:1px 0}.card em{font-size:16px;color:#69808d;font-style:normal;font-weight:400}
+.card:nth-child(3) b,.all,.good{color:#007363}.warn,.some,.card:last-child b{color:#a35508}.none{color:#6d5c45}
+.bar{margin:21px 0 11px}.flex{justify-content:flex-start;gap:8px}button,select,input{background:#fff;border:1px solid #cfdee4;padding:8px 12px;border-radius:7px;font:inherit;color:#173a50;max-width:100%}
+button,select,summary{cursor:pointer}button:hover,summary:hover{background:#f0f8f7}button[aria-pressed=true]{background:#116c68;border-color:#116c68;color:white}select{max-width:200px}input{width:240px}
+article{overflow:hidden}.cols,summary{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,.82fr);align-items:center;gap:13px;padding:11px 20px 11px 42px;position:relative}
+.cols,thead{font-size:13px;color:#466275;background:#e9f0f3}.cols{font-weight:600}
+summary{font-weight:600;list-style:none;border-top:1px solid #e6edef;overflow-wrap:anywhere}summary::-webkit-details-marker{display:none}
+summary:before{content:"›";position:absolute;left:18px;top:calc(50% - 16px);font-size:21px;color:#587989}details[open] summary:before{transform:rotate(90deg)}
+progress{display:block;accent-color:#078779;height:7px;width:85%;margin:6px 0 4px}details[open] summary{background:#f2f8fa}
+.papers,.table{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:11px 15px;border-top:1px solid #e4ecef}
+.papers table{min-width:610px;font-size:13px}.papers td{vertical-align:top;background:#fbfcfd}.papers td:first-child{width:8%;color:#657f90;padding-left:22px}.papers td:nth-child(2){width:53%;overflow-wrap:anywhere}.papers small{font-size:12px}.papers tr[data-state=ok] td:last-child{color:#007363}.papers tr:is([data-state=needs_action],[data-state=error]) td:last-child{color:#a35508}
+.now summary,.current,.papers tr.current td{background:#fff3d7}.table table{white-space:nowrap}.table th:first-child{padding-left:22px}footer{margin:13px 0}#empty{padding:24px;text-align:center}
+[hidden]{display:none!important}#filters{margin-bottom:11px}#filters button{font-size:13px;padding:6px 11px}
+@media(max-width:800px){main{padding:15px}.cards{grid-template-columns:1fr 1fr}.ring{display:none}.cols,summary{padding-left:25px;padding-right:8px;gap:6px;font-size:12px;grid-template-columns:1.55fr 1fr .72fr .87fr}summary:before{left:8px}summary small{font-size:11px}nav{gap:12px;font-size:12px}.card{padding:10px}section{padding:16px}.card small{font-size:12px}.bar input{width:100%}}
+</style></head>
+<body><main>
+<header><h1>文献员　下载仪表盘</h1><small>$total 篇　·　$known 本期刊　·　$pubs 个平台$unknown　　$stamp</small></header>
+<section class="$waiting"><div><nav>$steps</nav><strong>$headline</strong><p>$detail</p><p>$active</p></div><div class="ring"><span>$percent%<small>已保存</small></span></div></section>
+<div class="cards">
+<div class="card">期刊访问范围<b>$all <em>/ $known 本</em></b><small>本批全部可访问　部分 $some · 未确认 $none</small></div>
+<div class="card">论文权限预检<b>$ready <em>/ $total 篇</em></b><small>含已通过后暂停的论文</small></div>
+<div class="card">已保存 PDF<b>$saved <em>/ $total 篇</em></b><small>文件已通过校验</small></div>
+<div class="card">需关注的论文<b>$flagged <em>篇</em></b><small>待补办 $needs · 其他未完成 $errors</small></div></div>
+<div class="bar"><h2>期刊与论文　<small style="display:inline" id="count"></small></h2>
+<div class="flex"><select id="platform" aria-label="选择平台"><option value="">所有平台</option>$options</select>
+<input type="search" id="query" placeholder="搜索期刊、标题、DOI 或 #编号" aria-label="搜索期刊或论文"><button id="expand">展开全部</button></div></div>
+<div class="flex" id="filters"><button data-mode="any" aria-pressed="true">全部</button><button data-mode="all">全部可访问</button><button data-mode="some">部分可访问</button><button data-mode="none">尚未确认</button><button data-mode="needs_action">待补办 $needs</button><button data-mode="error">其他未完成 $errors</button><button data-mode="ok">已保存 $saved</button></div>
+<article><div class="cols"><span>期刊 / 出版平台</span><span>本批访问权限</span><span>PDF 已保存</span><span>待处理</span></div>
+$sections<p id="empty" hidden>没有匹配的论文。请调整筛选条件。</p></article>
+<footer>点开期刊查看每篇论文。访问权限只反映本批已查论文，含开放获取，不能据此推断整本期刊的订阅范围。尚未确认也可能是平台限流或尚未检查。</footer>
+<div class="bar"><h2>平台认证</h2><small>需操作或补办 $actions 个平台</small></div>
+<article class="table"><table><thead><tr><th>平台</th><th>站点验证</th><th>机构认证</th><th>预检通过</th><th>已保存</th><th>状态</th></tr></thead><tbody>$platforms</tbody></table></article>
+<footer>站点验证、机构登录和 PDF 交付各自独立。“登录后已确认”表示登录流程返回后至少一篇原文可访问。“已有访问权限”包括开放论文和已有会话。本页不收集账号或密码。</footer>
+</main>
+<script>
+const q=document.getElementById('query'),pub=document.getElementById('platform'),expand=document.getElementById('expand');
+const list=Array.from(document.querySelectorAll('details')),buttons=Array.from(document.querySelectorAll('[data-mode]'));
+let mode='any', state={};
+const key='dashboard:'+location.pathname;
+function update(auto){
+ const term=q.value.trim().toLowerCase();let n=0;
+ buttons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+ list.forEach(d=>{
+ const heading=d.querySelector('summary span').textContent.toLowerCase();
+ const group=(!pub.value||d.dataset.pub===pub.value)&&(!['all','some','none'].includes(mode)||mode===d.dataset.coverage);
+ let matches=0;
+ d.querySelectorAll('tr').forEach(t=>{
+ const text=term.startsWith('#')?t.cells[0].textContent===term:heading.includes(term)||t.textContent.toLowerCase().includes(term);
+ t.hidden=!(group&&text&&(!['ok','error','needs_action'].includes(mode)||t.dataset.state===mode));
+ if(!t.hidden) matches++;
+ });
+ d.hidden=!matches;n+=matches;
+ if(auto)d.open=Boolean(term)||mode==='needs_action'||mode==='error';
+ });
+ document.getElementById('count').textContent=n+' 篇';
+ document.getElementById('empty').hidden=n>0;
+ expand.textContent=list.some(d=>!d.hidden&&!d.open)?'展开全部':'收起全部';
+}
+q.oninput=pub.onchange=()=>update(true);
+buttons.forEach(b=>b.onclick=()=>{mode=b.dataset.mode;update(true)});
+expand.onclick=()=>{const open=expand.textContent==='展开全部';list.forEach(d=>{if(!d.hidden)d.open=open});update(false)};
+list.forEach(d=>d.ontoggle=()=>{expand.textContent=list.some(x=>!x.hidden&&!x.open)?'展开全部':'收起全部'});
+try{state=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
+q.value=state.q||'';pub.value=state.pub||'';mode=state.mode||'any';
+list.forEach(d=>{d.open=state.open?.includes(d.querySelector('summary span').textContent)||false});
+update(false);
+if(state.focus)q.focus({preventScroll:true});
+if(state.y)scrollTo(0,state.y);
+addEventListener('pagehide',()=>{try{sessionStorage.setItem(key,JSON.stringify({q:q.value,pub:pub.value,mode,y:scrollY,focus:document.activeElement===q,open:list.filter(d=>d.open).map(d=>d.querySelector('summary span').textContent)}))}catch{}});
+</script></body></html>

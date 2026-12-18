@@ -1,0 +1,1 @@
+"""Local Nature article downloader."""

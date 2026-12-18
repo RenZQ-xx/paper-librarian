@@ -1,0 +1,4 @@
+interface:
+  display_name: "文献员 Paper Librarian"
+  short_description: "按 DOI 或清单集中认证、下载已获授权的论文并核对逐篇结果"
+  default_prompt: "请用 $paper-librarian 规划并下载这批论文，汇报下载位置和需要补办的项目。"

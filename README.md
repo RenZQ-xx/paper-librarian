@@ -1,0 +1,110 @@
+# 文献员 · Paper Librarian
+
+[下载 Windows 版源码包](https://github.com/RenZQ-xx/paper-librarian/releases/latest/download/paper-librarian.zip) · [发行记录](https://github.com/RenZQ-xx/paper-librarian/releases) · [MIT 许可证](LICENSE)
+
+把 DOI、论文链接或参考文献清单交给 Codex，文献员会识别入口、整理任务、集中等待机构认证，再下载和校验 PDF。桌面权限中心可以独立使用，显示 14 个科大共享平台的状态和逐篇下载结果。
+
+**运行环境**　Windows x64、[Python 3.11](https://www.python.org/downloads/windows/)（含 `py` 启动器）、互联网连接和用户自己的 [CloakBrowser 许可](https://github.com/CloakHQ/CloakBrowser)。使用 Skill 还需要本机 Codex。学校订阅、CloakBrowser 许可和 Codex 账号分别管理。
+
+## 安装和运行
+
+### 方式一 · 解压后双击安装
+
+1. 下载上方 ZIP，完整解压，在解压目录双击 `install.cmd`。也可以先用 `git clone https://github.com/RenZQ-xx/paper-librarian.git` 取得源码。
+2. 程序将 Skill 安装到 `%CODEX_HOME%\skills\paper-librarian`，未设置时使用 `%USERPROFILE%\.codex\skills\paper-librarian`。安装程序创建独立的 Python 环境，安装依赖、Playwright Chromium 和 CloakBrowser。首次下载需要一些时间。
+3. 如果没有 CloakBrowser 许可配置，请在本机终端按官方提示登录。不要将密钥、学校密码或 Cookie 发到对话里。
+4. 安装成功后在 Codex 新对话中输入下面的请求。如果没有发现 Skill，请重新打开 Codex。
+
+> 用 $paper-librarian 规划这两篇论文，先不下载。10.1103/PhysRevA.91.062302 和 10.1088/1367-2630/aa9fcf
+
+> 用 $paper-librarian 打开期刊权限中心。
+
+> 用 $paper-librarian 下载附带清单中的论文，告诉我哪些需要本人操作，最后汇报逐篇结果。
+
+双击安装采用独立副本。要直接打开桌面版，请使用**安装后 Skill 目录**里的 `期刊权限中心.cmd`。重复运行同一版本会检查环境。若目标已有不同版本或本地修改，安装程序会保留原目录并停止。
+
+### 方式二 · 让 Codex 从 GitHub 安装
+
+直接把以下文字发给 Windows 上的 Codex。两种安装方式选一种即可。
+
+> 请用 $skill-installer 从 GitHub 仓库 RenZQ-xx/paper-librarian 安装 v0.1.0，Skill 在仓库根目录，参数为 `--repo RenZQ-xx/paper-librarian --ref v0.1.0 --path . --name paper-librarian`。进入安装后的目录，运行 `py -3.11 -X utf8 scripts/setup.py install`，再运行 `py -3.11 -X utf8 scripts/setup.py doctor`。如果缺少 CloakBrowser 许可，让我在本机登录。
+
+### 独立运行和排错
+
+在要使用的程序目录打开 PowerShell。下列命令可分别用于安装或修复、检查环境、启动测试和打开桌面应用。独立运行不需要注册 Skill。
+
+```powershell
+py -3.11 -X utf8 scripts/setup.py install
+py -3.11 -X utf8 scripts/setup.py doctor
+py -3.11 -X utf8 scripts/setup.py doctor --smoke
+.\.venv\Scripts\python.exe -X utf8 download_paper.py --permissions
+```
+
+| 检查结果 | 处理方式 |
+| --- | --- |
+| 退出码 0 | 本地检查通过。加 `--smoke` 可用临时配置启动并关闭浏览器，可能短暂占用一个许可席位，不访问出版社。 |
+| 退出码 1 | 检查 Python 版本、网络和目录权限。修复后重新运行 `install`。 |
+| 退出码 2 | 需要本人在程序目录运行 `.\.venv\Scripts\python.exe -m cloakbrowser login`，随后重新执行 `install`。此时若依赖齐全，可以先规划清单。 |
+
+`doctor` 检查本地许可配置是否存在。实际有效性、可用席位和订阅范围分别由浏览器及站点确认。
+
+## 首次使用
+
+1. 权限中心初始列出 14 个科大共享平台，全部为“未检测”。选一个有权限的平台进行认证，在学校页面本人完成登录或验证。需要处理一批论文时，也可以直接导入清单，按需认证。
+2. 科大单点登录会话有效时，其他共享平台可复用同一学校会话。每个出版社仍独立判断订阅范围，可能要求确认、重新认证或人机验证。科大信息授权和 CARSI 条款自动接受均默认关闭，由各用户自行选择。
+3. 内置[平台目录](nature_downloader/catalog.json)给 26 个入口提供代表页，其中 14 个接入科大认证。12 个有订阅复核候选，Nature、ACM 的代表页仅作为检查入口。样本可读不能保证订阅覆盖全部文章。文献员会根据本机的实际结果更新判断。
+4. arXiv、Quantum、Rinton Press、Royal Society 也可以使用同一个浏览器实例。这四个平台不会因此自动发起科大登录。
+
+## 跨平台集中认证
+
+从任务看板导入文献清单，核对识别和搁置结果，启动集中认证。按提示处理登录和验证，看到“可离开”后进入无人值守下载。后续如需补充验证，查看任务看板和任务目录的 `multi-results.json`。请遵守出版社的访问及下载限制。
+
+### Agent 调用
+
+在程序目录运行。下面的示例把清单和任务输出放在当前用户目录。已有清单可直接替换 `$list`。每个新任务使用独立目录。续跑时沿用首次生成的 `$job`，仅执行最后一行。
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+$base = if ($env:PAPER_LIBRARIAN_HOME) { $env:PAPER_LIBRARIAN_HOME } else { Join-Path $env:LOCALAPPDATA "PaperLibrarian" }
+$job = Join-Path $base ("downloads\tasks\" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $job -Force | Out-Null
+$list = Join-Path $job "example.txt"
+"10.1103/PhysRevA.91.062302", "10.1088/1367-2630/aa9fcf" | Set-Content -Encoding utf8 $list
+& $python -X utf8 download_paper.py --multi --plan-only --input-file $list --output-dir $job
+& $python -X utf8 download_paper.py --multi --wait-for-auth --resume --input-file (Join-Path $job "task-plan.json") --output-dir $job
+```
+
+只做规划时执行到 `--plan-only` 一行即可。单篇也可放入一行清单，以复用权限中心的浏览器。直接传入单篇 URL 和显式指定 `--individual-profiles` 的批量任务沿用独立配置。查看更多参数请运行 `download_paper.py --help`。
+
+## 数据与升级
+
+Windows 默认用户目录为 `%LOCALAPPDATA%\PaperLibrarian`。可在启动前设置环境变量 `PAPER_LIBRARIAN_HOME`，值必须是程序目录之外的绝对路径。权限中心和命令行应使用相同的设置。
+
+| 位置 | 内容 |
+| --- | --- |
+| 程序目录 | 源码、内置目录、窗口资源、本机虚拟环境 |
+| 用户目录下的 `profiles/ustc_profile/` | 共享浏览器的站点会话和设置，按域名管理 |
+| 用户目录下的 `profiles/` 其他子目录 | 独立浏览器配置 |
+| 用户目录下的 `data/permissions/` | 权限记录、复核数据和授权偏好 |
+| 用户目录下的 `downloads/` | 默认下载位置，批量任务保存在 `tasks/` 子目录，显式输出目录优先 |
+
+更新前关闭本应用和它的浏览器，保留用户目录。换程序目录时重新安装虚拟环境即可。同一用户、同一数据路径可以继续复用尚未过期的会话。请勿让两个实例同时占用同一个浏览器配置。切换用户目录后会看到独立的状态，切回原路径可找回原来的记录。旧个人版数据不会自动迁入。
+
+浏览器配置含登录信息。不要共享用户目录、上传运行记录或把不同使用者指向同一目录。清除权限记录不会使网站上的登录自动注销，需退出账号时请在相应网站操作。
+
+## 开发与验收
+
+在完整源码目录中执行测试，双击安装的精简副本不含测试文件。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+```
+
+参见[平台接入与标签页规则](publisher-onboarding.md)。发布源码时使用版本控制中已审查的文件，排除本地环境及用户数据。
+
+## 许可与隐私
+
+- 文献员源码采用 [MIT 许可证](LICENSE)。第三方 Python 包、浏览器、论文和数据库内容保留各自的许可和使用条件。本仓库不分发 CloakBrowser 二进制文件或用户许可，详见 [CloakBrowser 浏览器许可](https://github.com/CloakHQ/CloakBrowser/blob/main/BINARY-LICENSE.md)。
+- 用户需确认机构和出版社许可允许所请求的访问及自动下载。请勿共享账号、绕过验证或忽略站点限流。人机验证由本人完成。
+- 安装时连接软件包和浏览器下载服务。运行时按需向 DOI 解析、出版社、机构和公开档案服务发送请求。开启索引查询会向 Semantic Scholar 提交待查询标识符。授权偏好、会话和任务记录保存在本机。反馈问题前请去掉用户路径、带参数的登录链接和其他个人信息。
+- 升级前关闭文献员。双击安装的用户可将旧 Skill 目录备份到技能目录外，再运行新版安装程序。用户数据目录保留即可。卸载时移除 Skill 目录，按需另行处理本机用户数据。

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>期刊与平台权限 · 文献员</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#1c2d43;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{max-width:1180px;margin:auto;padding:26px 32px 52px}nav,.row,.flex,.stats,.tools,.right,.hero{display:flex;align-items:center;gap:12px}
+nav,.hero,.tools{justify-content:space-between}.mark{display:grid;place-items:center;background:#18695e;color:white;border-radius:11px;width:34px;height:34px}
+h1{font-size:21px;letter-spacing:.5px;margin:0}h2{margin:0 0 5px;font-size:22px}.muted,small,footer{font-size:12px;color:#627188}
+.hero{background:#152e44;color:#fff;padding:25px 28px;border-radius:17px;margin:22px 0 18px;min-height:131px}
+.hero p{color:#cddaea;margin:0;max-width:710px}.hero .right{flex-shrink:0}.hero i{color:#88dbcd;font-style:normal;font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin-bottom:23px}.stats button{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;text-align:left}
+.stats b{font:600 25px "Segoe UI",sans-serif}.stats button.sel{border-color:#167567;background:#edf8f5}
+button,input,select{background:white;font:inherit;border:1px solid #d8e0e8;border-radius:9px;color:inherit;padding:7px 13px}
+button{cursor:pointer;color:#314257;white-space:nowrap}button:hover:not(:disabled){border-color:#167567;color:#126c60}button:disabled{opacity:.45;cursor:default}
+button.primary{background:#136e61;color:#fff;border-color:#136e61}button.primary:hover:not(:disabled){background:#0a5047;color:#fff}
+.hero button.primary{background:#91e2cb;color:#113c3a}input{width:min(330px,100%)}input:focus,select:focus,button:focus-visible{outline:2px solid #49ad98;outline-offset:2px}
+.tools{margin-bottom:13px;flex-wrap:wrap}.tools strong{font-size:16px}#notice{color:#815305;font-size:13px}
+#list{background:white;border:1px solid #dfe5eb;border-radius:14px;overflow:hidden}.row{display:grid;grid-template-columns:minmax(210px,1.5fr) minmax(140px,1fr) 140px 210px;padding:15px 21px}
+.head{color:#65748a;font-size:12px;background:#f9fafc;padding-block:10px}.row:not(.head){border-top:1px solid #e7ecf0}.right{justify-content:flex-end;gap:8px}
+.row small{display:block;margin-top:3px}.row strong{font-size:15px}.name{background:none;border:none;text-align:left;padding:0;white-space:normal;overflow-wrap:anywhere}
+.dot{display:inline-block;border-radius:50%;background:currentColor;width:8px;height:8px;margin-right:8px}
+.green{color:#08775f}.yellow{color:#a76308}.blue{color:#3364b5}.gray{color:#677993}.red{color:#b03b40}
+.pill{font-size:12px;display:inline-block;background:#edf3f9;color:#325781;padding:2px 8px;border-radius:6px;margin-left:8px}
+.sub{background:#f6f9fc;padding:9px 24px}.sub .row{grid-template-columns:1.5fr 1fr 140px 114px;border:none;padding:9px 12px}
+.sub .row+.row{border-top:1px solid #e1e9f0}.current{background:#edf9f6;border-left:4px solid #348c82}.sub span{overflow-wrap:anywhere}
+.empty{padding:36px;text-align:center;color:#677993}.sub button{font-size:13px}footer{margin:20px auto}#online{white-space:nowrap}.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+@media(max-width:850px){main{padding:16px}.head{display:none}.row,.sub .row{grid-template-columns:1.2fr 1fr;padding:13px}.stats{grid-template-columns:repeat(2,1fr)}.hero{align-items:flex-start;flex-direction:column}.tools .right{flex-wrap:wrap;justify-content:flex-start}.right{flex-wrap:wrap}.stats button{padding:9px}.sub{padding:6px}h1{font-size:17px}nav .muted{display:none}}
+</style></head>
+<body><main>
+<nav><div class="flex"><span class="mark"><svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6Z M8 12l3 3 5-6"/></svg></span><h1>期刊与平台权限</h1></div><div class="flex"><span class="muted">文献员　/　本机</span><span id="online">正在连接</span></div></nav>
+<section class="hero"><div><i id="stage">权限中心</i><h2 id="title">正在读取本机状态</h2><p id="hint"></p></div><div id="actions" class="right"></div></section>
+<div id="stats" class="stats"></div>
+<div class="tools"><div class="meta"><strong id="label">全部平台</strong><span id="notice" role="status"></span></div>
+<div class="right"><input id="search" type="search" placeholder="搜索期刊或平台" aria-label="搜索期刊或平台"><select id="config" aria-label="浏览器配置"><option value="default">任务默认配置</option><option value="shared">优先共用浏览器</option><option value="individual">独立配置</option></select></div></div>
+<section id="list"></section>
+<footer>每 2 秒同步本机状态，不会自动访问出版社。最近 30 分钟的确认仅供参考，订阅平台每批现场复核。可访问仅代表样本可读，开放文章不能证明订阅权限。<br>
+14 个平台默认共用科大浏览器。「已确认登录」表示代表页显示机构身份，或机构登录后已通过代表页复查。ACM 共享配置须在页眉确认科大身份。<br>展开平台可查看期刊或单独复核。复核只打开代表页，认证可进入机构登录。两种操作均不下载 PDF。登录和验证在专用浏览器内完成。</footer>
+</main>
+<script nonce="PAGE_NONCE">
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+let data=null,shown=[],filter='all',expanded=new Set(),prev='',message='',online=false
+const states={unknown:['尚未确认','gray'],login:['已确认登录','green'],available:['样本可访问','green'],open:['仅开放文章','blue'],stale:['待复核','yellow'],limited:['平台限流','red'],verify:['需人机验证','yellow'],login_needed:['需登录','yellow'],network:['连接异常','red'],denied:['访问受限','red'],route:['入口异常','red'],public:['公开平台','blue']}
+const stage={verification:'请在专用浏览器中完成站点验证',login:'请在专用浏览器中完成登录或授权',sso:'正在等待科大统一认证返回',returned:'正在确认返回的页面',verified:'站点验证已通过，正在确认权限'}
+const queue={ok:'已完成',pending:'等待确认',ready:'已放行',needs_action:'待补办',skipped:'本次跳过',error:'未通过'}
+function color(s){let [text,c]=states[s]||states.unknown;return '<span class="'+c+'"><span class="dot"></span>'+text+'</span>'}
+function stamp(i){return i.stamp?new Date(i.stamp*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'暂无记录'}
+function group(i){return ['login','available'].includes(i.state)?'good':['verify','login_needed','limited','denied','network','route'].includes(i.state)?'action':'other'}
+function btn(a,label,idx='',primary=false,disabled=false,j=''){return '<button data-a="'+a+'" data-i="'+idx+'" data-j="'+j+'" class="'+(primary?'primary':'')+'" '+(disabled?'disabled':'')+'>'+label+'</button>'}
+function render(){
+ if(!data)return
+ const t=data.task,mode=$('config').value,query=$('search').value.trim().toLowerCase(),locked=!!t||data.busy||!online
+ const pubs=data.items.filter(i=>mode==='default'?i.default:mode===i.profile||!data.items.some(x=>x.pub===i.pub&&x.profile===mode)).map(i=>({...i,state:i.public&&['unknown','open','stale'].includes(i.state)?'public':i.state}))
+ $('stage').textContent=t?(t.only?'仅认证 · 不下载':t.phase==='preflight'?'01　集中认证':'02　无人值守'):'独立模式 · 无下载任务'
+ $('title').textContent=t?(t.current||'正在切换平台'):'权限中心待命'
+ $('hint').textContent=t?(t.phase==='preflight'?(stage[t.event]||'正在按平台确认访问。按需发起登录。'):'可以离开电脑。新增验证将在结果中列出。'):'可随时复核或认证一个平台。任务启动后，所需平台会自动排到前面。'
+ $('actions').innerHTML=t?.token?btn('skip','本次跳过','',false,t.sent)+btn('resume','已登录，重新检查','',true,t.sent):''
+ $('stats').innerHTML=[['all','全部平台'],['good','近期确认'],['action','需要处理'],['other','待复核 / 其他']].map(([k,name])=>'<button data-a="filter" data-i="'+k+'" class="'+(filter===k?'sel':'')+'">'+name+'<b>'+pubs.filter(i=>k==='all'||group(i)===k).length+'</b></button>').join('')
+ const priority=i=>i.pub===t?.current?0:t?.queue[i.pub]?1:group(i)==='action'?2:i.journals.length?3:4
+ shown=pubs.filter(i=>(filter==='all'||group(i)===filter)&&[i.pub,...i.journals.map(j=>j.name)].some(s=>s.toLowerCase().includes(query))).sort((a,b)=>priority(a)-priority(b))
+ $('label').textContent='平台与期刊 · '+shown.length
+ $('notice').textContent=message||(!t&&data.notice)||''
+ $('list').innerHTML='<div class="row head"><span>平台 / 期刊</span><span>权限状态</span><span>上次确认或尝试</span><span style="text-align:right">操作</span></div>'+ (shown.map((i,n)=>{
+  const q=t?.queue[i.pub],isOpen=expanded.has(i.pub)||query&&i.journals.some(j=>j.name.toLowerCase().includes(query)),off=locked||i.deadline>Date.now()/1000
+  return '<div class="row '+(t?.current===i.pub?'current':'')+'"><div><button class="name" data-a="expand" data-i="'+n+'" aria-expanded="'+!!isOpen+'"><strong>'+(isOpen?'▾ ':'▸ ')+esc(i.pub)+'</strong></button>'+(q?'<span class="pill">'+queue[q.state]+' · '+q.count+'</span>':'')+'<small>'+(i.profile==='shared'?(i.browser_only?'共用浏览器 · 无科大登录':i.pilot&&['unknown','available','open'].includes(i.state)?'科大共享 · 机构登录待确认':'科大共享'):(i.optional?'独立配置 · 可选共享':'独立配置'))+'　'+i.journals.length+' 种期刊</small></div><div>'+color(i.state)+(i.deadline>Date.now()/1000?'<small>至 '+stamp({stamp:i.deadline})+'</small>':'')+'</div><span class="muted">'+stamp(i)+'</span><div class="right">'+btn('check','复核',n,false,off)+(i.public?'':btn('login',i.sample?'认证':'指定入口',n,true,off))+'</div></div>'+
+   (isOpen?'<div class="sub">'+(i.journals.map((j,m)=>query&&!i.pub.toLowerCase().includes(query)&&!j.name.toLowerCase().includes(query)?'':'<div class="row"><span>'+esc(j.name)+'</span>'+color(j.state)+'<small>'+stamp(j)+'</small><div class="right">'+btn('check','复核期刊',n,false,off||!j.sample,m)+'</div></div>').join('')||'<span>暂无期刊记录，确认代表页后会自动更新。</span>')+'</div>':'')
+ }).join('')||'<div class="empty">没有符合条件的平台</div>')
+}
+async function refresh(){
+ try{const r=await fetch('/state',{cache:'no-store'});if(!r.ok)throw Error();const text=await r.text()
+ $('online').innerHTML='<span class="green"><span class="dot"></span>本机在线</span>'
+ if(!online||prev!==text){const next=JSON.parse(text);if(next.task&&!data?.task){filter='all';$('search').value='';$('config').value='default'}online=true;prev=text;data=next;render()}
+ }catch(e){online=false;$('online').textContent='连接中断';$('title').textContent='本机服务已断开';$('hint').textContent='请重新打开期刊权限中心。';$('actions').innerHTML='';$('stats').innerHTML='';$('list').innerHTML=''}
+}
+document.addEventListener('click',async ev=>{
+ const b=ev.target.closest('[data-a]');if(!b||!online)return
+ const {a,i,j}=b.dataset,p=shown[Number(i)]
+ if(a==='filter'){filter=i;render();return}
+ if(a==='expand'){expanded.has(p.pub)?expanded.delete(p.pub):expanded.add(p.pub);render();return}
+ const payload={action:a,token:data.task?.token}
+ if(a==='check'||a==='login'){
+  Object.assign(payload,{pub:p.pub,profile:p.profile,journal:j!==''?p.journals[Number(j)].name:null})
+  if(!p.sample){payload.url=prompt('填入这个平台的一篇公开论文页链接或 DOI，作为认证入口。');if(!payload.url)return}
+ }
+ b.disabled=true
+ try{const r=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Key':'PAGE_NONCE'},body:JSON.stringify(payload)})
+ message=r.ok?'':'操作未执行，请确认入口和当前任务状态。'}catch(e){message='连接中断'}
+ prev='';await refresh()
+})
+$('config').onchange=$('search').oninput=()=>{if(online)render()}
+refresh();setInterval(refresh,2000)
+</script></body></html>

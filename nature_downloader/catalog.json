@@ -1,0 +1,132 @@
+{
+  "ACM Digital Library": {
+    "journal": "ACM Transactions on Quantum Computing",
+    "url": "https://doi.org/10.1145/3674151",
+    "role": "representative"
+  },
+  "AIP Publishing": {
+    "journal": "Journal of Mathematical Physics",
+    "url": "https://doi.org/10.1063/1.3459068",
+    "role": "subscription_candidate"
+  },
+  "APS": {
+    "journal": "Physical Review A",
+    "url": "https://doi.org/10.1103/PhysRevA.77.052319",
+    "role": "subscription_candidate"
+  },
+  "IEEE Xplore": {
+    "journal": "Proceedings 17th IEEE Annual Conference on Computational Complexity",
+    "url": "https://doi.org/10.1109/CCC.2002.1004345",
+    "role": "subscription_candidate"
+  },
+  "IOPscience": {
+    "journal": "Reports on Progress in Physics",
+    "url": "https://doi.org/10.1088/0034-4885/76/9/096001",
+    "role": "subscription_candidate"
+  },
+  "Nature": {
+    "journal": "Nature",
+    "url": "https://doi.org/10.1038/nature01939",
+    "role": "representative"
+  },
+  "Optica Publishing Group": {
+    "journal": "Journal of the Optical Society of America B",
+    "url": "https://doi.org/10.1364/JOSAB.35.000423",
+    "role": "subscription_candidate"
+  },
+  "Oxford Academic": {
+    "journal": "The Quarterly Journal of Mathematics",
+    "url": "https://doi.org/10.1093/qmath/haag034",
+    "role": "subscription_candidate"
+  },
+  "Science": {
+    "journal": "Science",
+    "url": "https://doi.org/10.1126/science.284.5421.1819",
+    "role": "subscription_candidate"
+  },
+  "ScienceDirect": {
+    "journal": "Computers in Industry",
+    "url": "https://doi.org/10.1016/j.compind.2022.103733",
+    "role": "subscription_candidate"
+  },
+  "Springer Nature Link": {
+    "journal": "Machine Learning",
+    "url": "https://doi.org/10.1023/A:1010933404324",
+    "role": "subscription_candidate"
+  },
+  "Taylor & Francis": {
+    "journal": "Journal of Modern Optics",
+    "url": "https://doi.org/10.1080/09500340008244043",
+    "role": "subscription_candidate"
+  },
+  "Wiley Online Library": {
+    "journal": "Annalen der Physik",
+    "url": "https://doi.org/10.1002/andp.202200505",
+    "role": "subscription_candidate"
+  },
+  "World Scientific": {
+    "journal": "International Journal of Quantum Information",
+    "url": "https://doi.org/10.1142/S0219749910005922",
+    "role": "subscription_candidate"
+  },
+  "NAIST Digital Library": {
+    "journal": "",
+    "url": "https://library.naist.jp/opac/article/100756437",
+    "role": "representative"
+  },
+  "LMU edoc": {
+    "journal": "",
+    "url": "https://doi.org/10.5282/edoc.3588",
+    "role": "representative"
+  },
+  "PNAS": {
+    "journal": "PNAS",
+    "url": "https://doi.org/10.1073/pnas.1714936115",
+    "role": "representative"
+  },
+  "Quantum Information & Computation": {
+    "journal": "Quantum Information & Computation",
+    "url": "https://doi.org/10.2478/qic-2026-0008",
+    "role": "representative"
+  },
+  "RFC Editor": {
+    "journal": "",
+    "url": "https://doi.org/10.17487/RFC9340",
+    "role": "representative"
+  },
+  "UvA-DARE": {
+    "journal": "",
+    "url": "https://dare.uva.nl/id/ee8b8b8d-7300-44e7-838c-3891d12124ad",
+    "role": "representative"
+  },
+  "中国光学期刊网": {
+    "journal": "",
+    "url": "https://www.opticsjournal.net/Articles/OJ79741b11c1516193/Abstract",
+    "role": "representative"
+  },
+  "Royal Society": {
+    "journal": "Proceedings of the Royal Society A",
+    "url": "https://doi.org/10.1098/rspa.2009.0202",
+    "role": "representative"
+  },
+  "arXiv": {
+    "journal": "arXiv",
+    "url": "https://arxiv.org/abs/quant-ph/0202144",
+    "role": "representative"
+  },
+  "Rinton Press": {
+    "journal": "Quantum Information and Computation",
+    "url": "https://doi.org/10.26421/qic1.1-5",
+    "role": "representative"
+  },
+  "Physics Today": {
+    "journal": "Physics Today",
+    "url": "https://physicstoday.aip.org/features/cavity-quantum-electrodynamics",
+    "role": "representative"
+  },
+  "Quantum": {
+    "journal": "Quantum",
+    "url": "https://doi.org/10.22331/q-2020-11-01-355",
+    "role": "representative"
+  }
+}

@@ -1,0 +1,310 @@
+"""Offline Chromium exercises for independent platform lifetimes and event routing."""
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+from nature_downloader.multi import run_multi
+from nature_downloader.permissions import Permissions
+from nature_downloader.downloader import save_pdf
+from nature_downloader.browser import BrowserVerificationRequired
+from nature_downloader.tabs import auxiliary_page
+from tests import test_parallel_auth as fixtures
+from tests.test_workflow import make_pdf
+
+class DeliveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch()
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "run"
+        self.center = Permissions(self.root/"store")
+        self.ctx = self.browser.new_context(accept_downloads=True)
+        self.addCleanup(self.ctx.close)
+        self.ctx._paper_blank_page = self.blank = self.ctx.new_page()
+        self.ctx._paper_ustc_shared = True
+        self.ctx.route("**/*",lambda r:r.fulfill(content_type="text/html",body="Article"))
+        self.live = []
+        self.saved = []
+
+    def run_job(self, urls, workers=14, session=None, **options):
+        src = self.root/"list.txt"
+        src.write_text("\n".join(urls),encoding="utf8")
+        from nature_downloader.jobs import publish_task
+        def capture(dash,manifest):
+            publish_task(dash,manifest)
+            data = json.loads((self.out/"task.json").read_text("utf8"))
+            self.live.append(data["downloads"])
+        with patch("nature_downloader.multi.browser_session",side_effect=session,return_value=nullcontext(self.ctx)), \
+             patch("nature_downloader.pdf_viewer.set_pdf_download_preference",return_value=False), \
+             patch("nature_downloader.jobs.publish_task",capture), redirect_stdout(StringIO()):
+            code=run_multi(src,self.out,5,platform_auth=True,center=self.center,planned=True,
+                           download_workers=workers, **options)
+        self.assertEqual(self.ctx.pages,[self.blank])
+        self.assertFalse(self.center.snapshot()["task"])
+        return code,json.loads((self.out/"multi-results.json").read_text("utf8"))
+
+    def test_four_extra_platforms_share_one_browser_without_school_login(self):
+        from nature_downloader.ustc import SHARED_PUBLISHERS, BROWSER_ONLY
+        self.assertFalse(SHARED_PUBLISHERS & BROWSER_ONLY)
+        self.assertEqual(len(SHARED_PUBLISHERS), 14)
+        urls = ["https://arxiv.org/abs/2612.06288", "https://doi.org/10.22331/q-2025-12-15-1945",
+                "https://doi.org/10.26421/QIC11.11-12-8", "https://doi.org/10.1098/rspa.2009.0202", fixtures.APS]
+        launches = []
+        def session(*, publisher, shared=False):
+            launches.append((publisher, shared))
+            return nullcontext(self.ctx)
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            self.assertIs(ctx, self.ctx)
+            page.wait_for_timeout(300)
+            return save_pdf(make_pdf(),folder,"example",metrics=metrics)
+        with patch("nature_downloader.multi.process_article") as check, patch("nature_downloader.batch.process_article",deliver):
+            code, report = self.run_job(urls, session=session)
+        self.assertEqual(code, 0, report)
+        self.assertEqual([s for _,s in launches], [True])
+        self.assertEqual(report["peak_downloads"], 5)
+        self.assertFalse(report.get("queued_profiles"))
+        self.assertEqual({r["profile"] for r in report["results"]}, {"shared"})
+        self.assertEqual([r["route"] for r in report["results"]], ["public","public","browser","browser","shared"])
+        self.assertEqual({call.args[1] for call in check.call_args_list}, set(urls[2:]))
+
+    def test_tail_workers_share_limit_and_order(self):
+        from collections import Counter
+        urls = [fixtures.SPR] + [fixtures.APS.replace("052319", str(100000+i)) for i in range(6)]
+        urls += [fixtures.IEEE.replace("803071", str(800000+i)) for i in range(6)]
+        visits = []
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            visits.append(url)
+            page.wait_for_timeout(70 if url==fixtures.SPR else 310)
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job(urls,4)
+        self.assertEqual(code,0)
+        self.assertEqual(Counter(visits),Counter(urls))
+        self.assertEqual(d["peak_downloads"],4)
+        self.assertEqual(max(map(len,self.live)),4)
+        self.assertTrue(any(len(set(s.values()))==4 for s in self.live))
+        for pub in ("APS","IEEE Xplore"):
+            report=json.loads((self.out/"platforms"/pub/"batch-results.json").read_text("utf8"))
+            self.assertEqual([r["index"] for r in report["results"]],list(range(1,7)))
+            self.assertEqual(report["peak_article_workers"],2)
+
+    def test_tail_stop_drains_peer(self):
+        urls = [fixtures.SPR] + [fixtures.APS.replace("052319", str(100000+i)) for i in range(6)]
+        visits=[]
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            visits.append(url)
+            page.wait_for_timeout(450 if url==urls[2] else 100)
+            if url==urls[3]:
+                raise BrowserVerificationRequired("test")
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job(urls,2)
+        self.assertEqual(code,2)
+        self.assertEqual(d["deferred"],[4,5,6,7])
+        self.assertEqual(d["downloaded"],3)
+        self.assertCountEqual(visits,urls[:4])
+        self.assertTrue(any(set(frame.values()) == {3,4} for frame in self.live))
+        self.assertEqual(d["peak_downloads"],2)
+
+    def test_tail_can_be_disabled_without_serializing_publishers(self):
+        urls = [fixtures.SPR] + [fixtures.APS.replace("052319",str(100000+i)) for i in range(5)]
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            page.wait_for_timeout(230)
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job(urls,4,tail_parallel=False)
+        self.assertEqual(code,0)
+        self.assertEqual(d["peak_downloads"],2)
+        self.assertNotIn("tail_parallel",d)
+
+    def test_ieee_explicit_three_pages_counts_peer_and_drains_out_of_order(self):
+        urls = [fixtures.SPR] + [fixtures.IEEE.replace("803071",str(800000+i)) for i in range(7)]
+        visited = []
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            visited.append(url)
+            page.wait_for_timeout(720 if url==urls[2] else 310)
+            return save_pdf(make_pdf(),folder,"t"+str(urls.index(url)),metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job(urls,3,ieee_tail_pages=3)
+        self.assertEqual(code,0,d)
+        self.assertCountEqual(visited,urls)
+        self.assertEqual(max(map(len,self.live)),3)
+        self.assertTrue(any(set(f)=={"IEEE Xplore","IEEE Xplore · 2","IEEE Xplore · 3"} for f in self.live))
+        self.assertTrue(all(len(set(f.values()))==len(f) for f in self.live))
+        self.assertFalse(self.live[-1])
+
+    def test_fourteen_scoped_workers(self):
+        urls = fixtures.ParallelTests.all_shared(None)
+        opened=set()
+        def deliver(ctx,url,folder,*args, page,metrics,**kwargs):
+            self.assertFalse(page in opened)
+            opened.add(page)
+            page.wait_for_timeout(700)
+            self.assertFalse(page.is_closed())
+            return save_pdf(make_pdf(),folder,"example",metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job(urls)
+        self.assertEqual(code,0)
+        self.assertEqual(d["peak_downloads"],14)
+        self.assertEqual(d["downloaded"],14)
+        self.assertEqual(len(opened),14)
+        self.assertEqual(max(map(len,self.live)),14)
+        self.assertFalse(self.live[-1])
+
+    def test_overlapping_pdf_events_and_direct_next_navigation(self):
+        from nature_downloader.pdf_viewer import read_native_pdf_download
+        from nature_downloader.access import Evidence
+        aps, iop = fixtures.APS,fixtures.IOP
+        second=aps.replace("052319","052320")
+        seen=[]
+        self.ctx.unroute("**/*")
+        def serve(route):
+            url=route.request.url
+            if url.endswith(".pdf"):
+                route.fulfill(content_type="application/pdf",
+                    headers={"Content-Disposition":"attachment; filename=fixture.pdf"},
+                    body=make_pdf()+url.encode())
+            else:
+                route.fulfill(content_type="text/html",body="Article")
+        self.ctx.route("**/*",serve)
+        def visit(page,url,**kwargs):
+            seen.append((url,page.url))
+            page.goto(url)
+        def deliver(page,article,evidence,folder,*,metrics,**kwargs):
+            target = article.url+".pdf"
+            def open_asset():
+                tab=auxiliary_page(page)
+                page.wait_for_timeout(350 if article.publisher=="IOPscience" else 90)
+                tab.goto(target)
+            body=read_native_pdf_download(page,None,article.publisher,matches_pdf=lambda u:u==target,
+                matches_delivery=lambda u:u==target,activate=open_asset,verification_timeout=None,
+                network_errors=True,timeout_ms=2000)
+            self.assertTrue(body.endswith(target.encode()))
+            return save_pdf(body,folder,article.id,metrics=metrics)
+        class Adapter:
+            def inspect(self,page,article):
+                return Evidence("yes",False,False,False,article.url+".pdf",None)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.workflow.visit",visit), \
+             patch.dict("nature_downloader.workflow.ADAPTERS",{"APS":Adapter(),"IOPscience":Adapter()}), \
+             patch("nature_downloader.workflow.download_pdf",deliver):
+            code,d=self.run_job([aps,iop,second],2)
+        self.assertEqual(code,0,d)
+        self.assertEqual(d["downloaded"],3)
+        self.assertIn((second,aps),seen)
+        self.assertEqual(d["peak_downloads"],2)
+
+    def test_cancel_waits_for_open_deliveries_but_starts_no_next_article(self):
+        starts=[]
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            starts.append(url)
+            if len(starts)==2:
+                (self.out/"cancel.request").touch()
+            page.wait_for_timeout(350)
+            return save_pdf(make_pdf(),folder,"example",metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job([fixtures.SPR,fixtures.APS,fixtures.IOP,fixtures.APS.replace('052319','052320')],2)
+        self.assertEqual(code,130)
+        self.assertEqual(len(starts),2)
+        self.assertEqual(d["downloaded"],2)
+        self.assertEqual(d["status"],"cancelled")
+
+    def test_iop_link_under_nonmodal_cookie_footer(self):
+        from nature_downloader.downloader import click_pdf
+        from nature_downloader.resolver import Article
+        page = self.ctx.new_page()
+        self.addCleanup(page.close)
+        article = Article("iop-test", "https://iopscience.iop.org/article/10.1088/abc/def", "IOPscience")
+        page.goto(article.url)
+        page.set_content("""
+            <a href="/article/10.1088/abc/def/pdf" target="_blank">PDF</a>
+            <div role="region" aria-label="We value your privacy"
+                 style="position:fixed;inset:0;background:white">
+              <button onclick="window.consent=true">Accept All</button>
+            </div>""")
+        # Keep the browser download fully local, including the attachment.
+        page.eval_on_selector("a", """a => a.href = URL.createObjectURL(
+            new Blob(['%PDF-fixture'], {type: 'application/pdf'}))""")
+        data = click_pdf(page, page.get_by_role("link"), article, save_link=True)
+        self.assertTrue(data.startswith(b"%PDF-"))
+        self.assertFalse(page.evaluate("!!window.consent"))
+
+    def test_busy_profile_runs_once_after_shared_tabs_finish(self):
+        import threading
+        from nature_downloader.browser import BrowserSessionBusy
+        main = threading.get_ident()
+        opened = []
+        downloaded = []
+        def session(*, publisher, shared=False):
+            if threading.get_ident() != main:
+                opened.append(publisher)
+                raise BrowserSessionBusy("full")
+            return nullcontext(self.ctx)
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            downloaded.append(url)
+            return save_pdf(make_pdf(),folder,"example",metrics=metrics)
+        urls = [fixtures.APS, "https://doi.org/10.17487/rfc9340"]
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article",deliver):
+            code, report = self.run_job(urls, session=session)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["queued_profiles"], ["RFC Editor"])
+        self.assertEqual(opened, ["RFC Editor"])
+        self.assertEqual(downloaded, urls)
+        self.assertEqual(report["downloaded"], 2)
+
+    def test_separate_profile_in_own_thread_shares_the_limit(self):
+        import threading
+        from nature_downloader.parallel_download import schedule
+        main=threading.get_ident()
+        seen={}
+        def handler(pub,ctx,notify,stopped):
+            seen[pub]=threading.get_ident()
+            notify(1,None)
+            if ctx is None:
+                with sync_playwright() as pw:
+                    remote=pw.chromium.launch()
+                    page=remote.new_page()
+                    page.set_content("independent")
+                    page.wait_for_timeout(75)
+                    remote.close()
+            else:
+                ctx._paper_blank_page.wait_for_timeout(450)
+            notify(1,"ok")
+        active=set()
+        peaks=[]
+        def update(pub,idx,status):
+            if not pub:return
+            if idx=="finished":active.discard(pub)
+            else:active.add(pub)
+            peaks.append(len(active))
+        with patch("nature_downloader.pdf_viewer.set_pdf_download_preference",return_value=False):
+            self.assertTrue(schedule(["APS","Quantum","Nature"],{"APS","Nature"},self.ctx,2,
+                                     handler,update,lambda:None))
+        self.assertEqual(max(peaks),2)
+        self.assertEqual(seen["APS"],main)
+        self.assertNotEqual(seen["Quantum"],main)
+        self.assertFalse(active)
+
+    def test_limit_and_late_verification(self):
+        def deliver(ctx,url,folder,*args,page,metrics,**kwargs):
+            page.wait_for_timeout(340)
+            if url==fixtures.APS:
+                raise BrowserVerificationRequired("check")
+            return save_pdf(make_pdf(),folder,"example",metrics=metrics)
+        with patch("nature_downloader.multi.process_article"),patch("nature_downloader.batch.process_article",deliver):
+            code,d=self.run_job([fixtures.SPR,fixtures.APS,fixtures.IOP,fixtures.APS.replace('052319','052320')],2)
+        self.assertEqual(code,2,d)
+        self.assertEqual(d["deferred"],[2,4])
+        self.assertEqual(d["downloaded"],2)
+        self.assertEqual(d["peak_downloads"],2)

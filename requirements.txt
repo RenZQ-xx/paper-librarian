@@ -1,0 +1,7 @@
+playwright==1.65.2
+greenlet==3.5.6
+pypdf==6.9.2
+cloakbrowser==0.7.3
+PySide6-Essentials==6.8.3
+openpyxl==3.1.5
+defusedxml==0.7.1

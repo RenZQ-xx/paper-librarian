@@ -1,0 +1,184 @@
+"""Royal Society journal articles and verified public versions of record."""
+import hashlib
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from io import BytesIO
+from time import perf_counter
+from urllib.parse import quote, unquote, urljoin, urlsplit
+
+from playwright.sync_api import Error, Locator
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
+
+from . import pmc
+from .access import Evidence
+from .parallel_auth import current_lane
+from .resolver import NEW_DOIS, ROYAL, TaskError, additional_page, identify_article
+from .timing import measure
+from .validator import validate_pdf
+
+log = logging.getLogger(__name__)
+CALTECH = "https://authors.library.caltech.edu"
+
+
+def requested_doi(url):
+    entry = additional_page(url)
+    doi = entry[1] if entry else unquote(urlsplit(url).path).strip("/").lower()
+    return doi if NEW_DOIS[ROYAL].fullmatch(doi) else None
+
+
+def page_doi(page):
+    values = page.locator('meta[name="citation_doi" i],meta[name="dc.identifier" i]').evaluate_all(
+        "els=>els.map(e=>e.content)")
+    dois = {v.lower().strip().removeprefix("https://doi.org/").removeprefix("doi:").strip() for v in values}
+    dois = {d for d in dois if d.startswith("10.")}
+    if len(dois) == 1 and NEW_DOIS[ROYAL].fullmatch(next(iter(dois))):
+        return dois.pop()
+    raise TaskError("Royal Society 论文页缺少唯一的期刊 DOI。")
+
+
+def citation_title(page):
+    titles = page.locator('meta[name="citation_title" i]').evaluate_all("els=>els.map(e=>e.content.trim())")
+    return titles[0] if len(titles) == 1 else ""
+
+
+def verify_pdf(data, doi, title):
+    validate_pdf(data)
+    try:
+        text = PdfReader(BytesIO(data), strict=True).pages[0].extract_text() or ""
+    except (PyPdfError, ValueError, TypeError, KeyError, IndexError, OSError):
+        raise TaskError("Royal Society PDF 首页无法核对。") from None
+    if (not title or pmc._compact(title) not in pmc._compact(text)
+            or not re.search(re.escape(doi) + r"(?![0-9])", re.sub(r"\s+", "", text.lower()))):
+        raise TaskError("Royal Society PDF 首页 DOI 或标题不符，未保存。")
+
+
+class RoyalAdapter:
+    login_instructions = "请在 Royal Society 论文页完成机构登录并返回原文。"
+
+    def inspect(self, page, article):
+        doi = page_doi(page)
+        if requested_doi(article.url) not in (None, doi):
+            raise TaskError("Royal Society 入口与页面 DOI 不符。")
+        metadata = page.locator('meta[name="citation_pdf_url"]').evaluate_all("els=>els.map(e=>e.content)")
+        for a in page.locator('a[href*="/article-pdf/"],a[href*="/doi/pdf/"]').filter(visible=True).all():
+            url = urljoin(page.url, a.get_attribute("href") or "")
+            parts = urlsplit(url)
+            if (parts.scheme == "https" and parts.netloc == "royalsocietypublishing.org"
+                    and (parts.path.lower() == "/doi/pdf/" + doi or
+                         (parts.path.endswith(".pdf") and url in metadata))):
+                return Evidence("", False, False, False, None, a)
+        if page.get_by_text(re.compile(r"sign in via your institution|institutional login|access through your institution|purchase this article", re.I)).filter(visible=True).count():
+            return Evidence("no", False, True, True, None, None)
+        return Evidence("", False, False, False, None, None)
+
+
+@dataclass(frozen=True)
+class PublishedCopy:
+    source: str
+    url: str
+    title: str
+    pdf: str | Locator
+    checksum: str = ""
+
+
+def _caltech_record(page, doi):
+    record = page.url
+    if not re.fullmatch(re.escape(CALTECH) + r"/records/[a-z0-9]+-[a-z0-9]+", record):
+        return None
+    identifiers = page.locator('a[href^="https://doi.org/"]').evaluate_all("els=>els.map(e=>e.pathname.slice(1).toLowerCase())")
+    if set(identifiers) != {doi} or not citation_title(page):
+        return None
+    links = page.locator('a[href*="/files/"][href$=".pdf?download=1"]').filter(visible=True)
+    published = [a for a in links.all() if re.match(r"^Published\s*-\s*", a.evaluate("a=>a.parentElement.innerText.trim()"))]
+    if len(published) != 1:
+        return None
+    link = published[0]
+    target = link.evaluate("a=>a.href")
+    if not re.fullmatch(re.escape(record) + r"/files/[^/?#]+\.pdf\?download=1", target):
+        return None
+    rows = links.evaluate_all("els=>els.map(a=>[a.href,a.closest('tr')?.innerText || ''])")
+    checks = {m[1] for url, row in rows if url == target and (m := re.search(r"md5:\s*([a-f0-9]{32})", row, re.I))}
+    if len(checks) == 1:
+        return PublishedCopy("caltech_authors", record, citation_title(page), link, checks.pop().lower())
+    return None
+
+
+def _pmc_request(page, fn, value):
+    # urllib blocks the Playwright dispatcher. Only pass plain strings to the
+    # worker, leaving every browser operation on the shared session thread.
+    if current_lane.get() is None and not getattr(page.context, "_parallel_delivery", False):
+        return fn(value)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="royal-pmc") as worker:
+        result = worker.submit(fn, value)
+        while not result.done():
+            page.wait_for_timeout(50)
+        return result.result()
+
+
+def find_copy(page, doi):
+    entry = _pmc_request(page, pmc.open_entry, doi)
+    if entry:
+        archive, pdf, title = entry
+        return PublishedCopy("pubmed_central", archive, title, pdf)
+    try:
+        search = CALTECH + "/search?q=" + quote(f'"{doi}"', safe="")
+        response = page.goto(search, wait_until="domcontentloaded", timeout=15000)
+        if not response or response.status != 200 or not page.url.startswith(CALTECH + "/search?"):
+            return None
+        page.locator('a[href*="/records/"], :text-matches("0 result|no results", "i")').first.wait_for(timeout=7000)
+        hrefs = page.locator('a[href*="/records/"]').evaluate_all("els=>els.map(e=>e.href)")
+        records = dict.fromkeys(h for h in hrefs if re.fullmatch(re.escape(CALTECH) + r"/records/[a-z0-9]+-[a-z0-9]+", h))
+        for record in list(records)[:3]:
+            response = page.goto(record, wait_until="domcontentloaded", timeout=15000)
+            if not response or response.status != 200:
+                break
+            copy = _caltech_record(page, doi)
+            if copy:
+                return copy
+    except Error:
+        log.info("Royal Society｜机构库查询未完成，继续出版社入口。")
+    return None
+
+
+def deliver_copy(copy, doi, page, output_dir, metrics, on_ready, check_only):
+    article = identify_article("https://royalsocietypublishing.org/doi/" + doi)
+    log.info("Royal Society｜找到公开出版版 %s · %s", copy.source, doi)
+    if metrics is not None:
+        metrics.update(source=copy.source, source_url=copy.url, article_doi=doi, access_kind="open",
+                       version="published")
+    if check_only:
+        return None
+    if on_ready:
+        on_ready()
+    from .downloader import save_pdf
+    started = perf_counter()
+    attempt = dict(attempt=1, transport=copy.source, status="error")
+    try:
+        with measure(metrics, "pdf_request_seconds"):
+            data = _read_copy(copy, page, article)
+        verify_pdf(data, doi, copy.title)
+        attempt.update(status="ok", bytes=len(data))
+    except TaskError as exc:
+        attempt["code"] = exc.code
+        raise
+    finally:
+        if metrics is not None:
+            attempt["elapsed_seconds"] = round(perf_counter() - started, 6)
+            metrics.setdefault("pdf_attempts", []).append(attempt)
+    return save_pdf(data, output_dir, article.id, metrics=metrics)
+
+
+def _read_copy(copy, page, article):
+    from .downloader import click_pdf
+    if isinstance(copy.pdf, str):
+        try:
+            return _pmc_request(page, pmc._read, copy.pdf)
+        except OSError:
+            raise TaskError("PubMed Central 正式版暂时无法读取。") from None
+    data = click_pdf(page, copy.pdf, article)
+    if hashlib.md5(data, usedforsecurity=False).hexdigest() != copy.checksum:
+        raise TaskError("CaltechAUTHORS 文件与出版版校验值不符。")
+    return data

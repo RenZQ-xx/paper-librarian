@@ -1,0 +1,551 @@
+"""Desktop batch inbox. Only the worker owns the browser and the task reports."""
+from collections import Counter, defaultdict
+from datetime import datetime
+import json
+from pathlib import Path
+import secrets
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .jobs import STATES, explanation, history, status_label
+from .permission_launcher import start_job
+from .permission_style import LimitCombo
+from .planner import ROUTES
+from .ustc import SHARED_BROWSER
+
+
+def shared_browser(row):
+    if row.get("profile"):
+        return row["profile"] == "shared"
+    return row.get("publisher") in SHARED_BROWSER
+
+
+COLORS = {"ok":"#00745e", "held":"#945910", "needs_action":"#945910", "error":"#bb3049",
+          "checking":"#1664b3", "running":"#1664b3", "ready":"#1664b3", "duplicate":"#65798a"}
+PHASES = {"planned":"规划完成", "preflight":"集中认证", "preflight_complete":"认证结束",
+          "downloading":"下载中", "complete":"任务结束", "stopped":"已停止"}
+
+
+def label(text="", style=""):
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
+    w.setStyleSheet(style)
+    return w
+
+
+def action(text, slot, primary=False):
+    w = QPushButton(text)
+    if primary:
+        w.setObjectName("confirm")
+    w.setCursor(Qt.PointingHandCursor)
+    w.clicked.connect(slot)
+    return w
+
+
+def table(headings, widths):
+    w = QTableWidget(0, len(headings))
+    w.setHorizontalHeaderLabels(headings)
+    w.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    w.horizontalHeader().setHighlightSections(False)
+    w.verticalHeader().hide()
+    w.verticalHeader().setDefaultSectionSize(37)
+    w.setShowGrid(False)
+    w.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    w.setSelectionBehavior(QAbstractItemView.SelectRows)
+    w.setSelectionMode(QAbstractItemView.SingleSelection)
+    w.setTextElideMode(Qt.ElideRight)
+    for col, width in enumerate(widths):
+        if width:
+            w.setColumnWidth(col, width)
+        else:
+            w.horizontalHeader().setSectionResizeMode(col, QHeaderView.Stretch)
+    return w
+
+
+def cell(w, row, col, text, color=None, tip=None):
+    item = w.item(row, col)
+    if item is None:
+        item = QTableWidgetItem()
+        w.setItem(row, col, item)
+    item.setText(str(text))
+    item.setToolTip(tip or str(text))
+    item.setForeground(QColor(color or "#1a394d"))
+
+
+class ImportDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("新建下载任务")
+        self.resize(635, 430)
+        self.source = None
+        box = QVBoxLayout(self)
+        box.setContentsMargins(23, 20, 23, 20)
+        box.setSpacing(12)
+        box.addWidget(label("导入文献清单", "font-size:20px;font-weight:bold"))
+        box.addWidget(label("先生成计划，确认后再启动认证和下载。请只提供公开论文入口。"))
+        tools = QHBoxLayout()
+        tools.addWidget(action("选择文件", self.browse))
+        self.file_label = label("TXT、Markdown、CSV、TSV、Excel、JSON、RIS、BibTeX")
+        tools.addWidget(self.file_label, 1)
+        box.addLayout(tools)
+        self.paste = QPlainTextEdit()
+        self.paste.setPlaceholderText("也可以直接粘贴，每行一篇。支持 DOI、arXiv 编号、论文网址及带链接的参考文献。")
+        box.addWidget(self.paste)
+        self.lookup = QCheckBox("联网查询未匹配的 Semantic Scholar 论文 ID")
+        self.lookup.setToolTip("仅向 Semantic Scholar 发送公开论文 ID。关闭时只匹配本地历史记录。")
+        box.addWidget(self.lookup)
+        bottom = QHBoxLayout()
+        bottom.addWidget(action("清空", self.reset))
+        bottom.addStretch()
+        bottom.addWidget(action("取消", self.reject))
+        self.submit = action("生成计划", self.accept, True)
+        bottom.addWidget(self.submit)
+        box.addLayout(bottom)
+        self.paste.textChanged.connect(self.validate)
+        self.validate()
+
+    def validate(self):
+        self.submit.setEnabled(bool(self.source or self.paste.toPlainText().strip()))
+
+    def reset(self):
+        self.source = None
+        self.file_label.setText("选择清单文件，或在下方粘贴")
+        self.paste.setEnabled(True)
+        self.paste.clear()
+        self.validate()
+
+    def browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择文献清单", "",
+            "文献清单 (*.txt *.md *.csv *.tsv *.xlsx *.json *.ris *.bib)")
+        if path:
+            self.source = Path(path)
+            self.file_label.setText(self.source.name)
+            self.paste.setEnabled(False)
+            self.validate()
+
+
+class TaskBoard(QWidget):
+    def __init__(self, window):
+        super().__init__(window)
+        self.host = window
+        self.home = window.center.home
+        self.root = self.worker = self.importing = self.data = self.signature = None
+        self.platform = ""
+        self.filtered = []
+        self.setObjectName("tasks")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(22, 16, 22, 16)
+        box.setSpacing(12)
+        top = QHBoxLayout()
+        self.history = LimitCombo()
+        self.history.setMinimumWidth(175)
+        self.history.setToolTip("选择当前任务或查看历史任务")
+        self.history.currentIndexChanged.connect(self.select_task)
+        top.addWidget(self.history, 1)
+        self.create = action("＋ 新建任务", self.new)
+        self.folder = action("打开目录", self.open_folder)
+        self.workers = LimitCombo()
+        self.workers.setToolTip("同时下载的论文总数上限。补办时使用单路。")
+        for n in (14, 8, 6, 4, 2, 1):
+            self.workers.addItem(f"上限 {n} 路", n)
+        top.addWidget(self.workers)
+        self.run = action("开始下载", self.launch, True)
+        self.stop = action("停止任务", self.cancel)
+        for w in (self.create, self.folder, self.run, self.stop):
+            top.addWidget(w)
+        box.addLayout(top)
+        self.info = QFrame()
+        self.info.setObjectName("taskInfo")
+        status = QVBoxLayout(self.info)
+        status.setContentsMargins(16, 13, 16, 13)
+        header = QHBoxLayout()
+        self.phase = label("", "color:#006e62;font-size:16px;font-weight:bold")
+        self.overview = label("", "font-weight:600")
+        header.addWidget(self.phase)
+        header.addStretch()
+        header.addWidget(self.overview)
+        status.addLayout(header)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(7)
+        status.addWidget(self.bar)
+        self.line = label("", "color:#435f76")
+        self.line.setMinimumWidth(1)
+        status.addWidget(self.line)
+        self.now = label("", "color:#006e62")
+        self.now.setMinimumWidth(1)
+        self.now.hide()
+        status.addWidget(self.now)
+        self.tail = QCheckBox("收尾时允许平台内并行（APS 最多 2 页）")
+        self.tail.setObjectName("quantumOption")
+        self.tail.setToolTip("仅剩一至两个平台时启用，总路数不超过所选上限。取消勾选可保持同平台逐篇下载。")
+        self.tail.setChecked(True)
+        self.tail.hide()
+        self.ieee_pages = LimitCombo()
+        self.ieee_pages.setAccessibleName("IEEE 收尾下载页上限")
+        for n in (1, 2, 3):
+            self.ieee_pages.addItem(f"IEEE 最多 {n} 页" + ("（实验）" if n == 3 else ""), n)
+        self.ieee_pages.setCurrentIndex(1)
+        self.ieee_pages.setToolTip("默认双页。三页为实验选项，实际同时下载数仍受任务总上限约束。")
+        self.ieee_pages.hide()
+        self.tail.toggled.connect(self.ieee_pages.setEnabled)
+        options = QHBoxLayout()
+        options.addWidget(self.tail)
+        options.addWidget(self.ieee_pages)
+        options.addStretch()
+        status.addLayout(options)
+        self.quantum = QCheckBox("Quantum 官网连接失败时，向 OpenAlex 查询公开 DOI，接收已核对 DOI 的 arXiv 作者版")
+        self.quantum.hide()
+        self.quantum.setObjectName("quantumOption")
+        status.addWidget(self.quantum)
+        box.addWidget(self.info)
+        self.warning = label("", "color:#ac213b")
+        self.warning.setWordWrap(True)
+        self.warning.hide()
+        box.addWidget(self.warning)
+        self.empty = label("还没有下载任务\n\n点击「新建任务」导入文件或粘贴文献清单。\n生成计划后，可先查看平台分类和搁置原因。",
+                           "color:#4a677c;font-size:15px")
+        self.empty.setAlignment(Qt.AlignCenter)
+        box.addWidget(self.empty, 1)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        left, right = QWidget(), QWidget()
+        self.split.addWidget(left)
+        self.split.addWidget(right)
+        self.split.setHandleWidth(12)
+        for body, side in ((left, True), (right, False)):
+            lay = QVBoxLayout(body)
+            lay.setContentsMargins(0,0,0,0)
+            controls = QHBoxLayout()
+            controls.setContentsMargins(0,1,0,1)
+            lay.addLayout(controls)
+            if side:
+                controls.addWidget(label("出版平台", "font-size:15px;font-weight:bold"))
+                controls.addStretch()
+                controls.addWidget(action("全部平台", self.clear_platform))
+                self.platforms = table(["平台", "状态", "完成 / 总数"], [0, 95, 89])
+                self.platforms.setMinimumWidth(280)
+                self.platforms.setWordWrap(False)
+                self.platforms.cellClicked.connect(self.select_platform)
+                lay.addWidget(self.platforms)
+            else:
+                self.search = QLineEdit()
+                self.search.setPlaceholderText("搜索题名、刊名、编号或 DOI")
+                self.search.setClearButtonEnabled(True)
+                self.search.textChanged.connect(self.filter_rows)
+                controls.addWidget(self.search, 1)
+                self.filter = LimitCombo()
+                self.filter.addItem("全部状态", "")
+                for key, text in STATES.items():
+                    self.filter.addItem(text, key)
+                self.filter.currentIndexChanged.connect(self.filter_rows)
+                controls.addWidget(self.filter)
+                self.articles = table(["编号", "文献 / 入口", "期刊", "平台", "状态", "说明"], [56,0,104,90,78,119])
+                self.articles.horizontalHeader().setMinimumSectionSize(48)
+                self.articles.cellDoubleClicked.connect(self.details)
+                lay.addWidget(self.articles)
+        self.split.setSizes([376, 702])
+        self.split.setStretchFactor(1, 1)
+        box.addWidget(self.split, 1)
+        self.footer = label("", "color:#526f82")
+        box.addWidget(self.footer)
+        self.poll(None)
+
+    def poll(self, live):
+        finished = self.worker is not None and self.worker.poll() is not None
+        if finished:
+            code = self.worker.returncode
+            self.worker = None
+            if self.importing:
+                root, self.importing = self.importing, None
+                if code or not (root/"task.json").is_file():
+                    self.warning.setText("导入失败，请检查文件格式。日志保存在 " + str(root))
+                    self.warning.show()
+                else:
+                    self.root = root
+                    self.reset_filters()
+            elif code and (not (self.root/"task.json").exists() or (self.data or {}).get("phase") == "planned"):
+                self.warning.setText("任务未能正常启动，请查看任务目录中的 task.log。")
+                self.warning.show()
+            self.signature = None
+        if not self.isVisible() and not finished and self.host.isVisible():
+            return
+        active = Path(live["task_dir"]) if live and live.get("task_dir") else None
+        paths = list(history(self.home))
+        if active and active in paths and self.root != active:
+            self.root = active
+            self.reset_filters()
+        if self.root not in paths:
+            self.root = paths[0] if paths else None
+        if paths != [self.history.itemData(i) for i in range(self.history.count())]:
+            self.history.blockSignals(True)
+            self.history.clear()
+            for path in paths:
+                try:
+                    d = json.loads((path/"task.json").read_text("utf8"))
+                    stamp = datetime.fromisoformat(d["created"]).astimezone().strftime("%m-%d %H:%M")
+                    self.history.addItem(f"{d['name']}   ·   {d['total']} 篇   ·   {stamp}", path)
+                except (OSError, ValueError, KeyError):
+                    self.history.addItem(path.name, path)
+            self.history.blockSignals(False)
+        if self.root:
+            self.history.blockSignals(True)
+            self.history.setCurrentIndex(paths.index(self.root))
+            self.history.blockSignals(False)
+        busy = bool(live or self.worker or self.host.worker)
+        self.create.setEnabled(not busy)
+        self.workers.setEnabled(not busy)
+        self.tail.setEnabled(not busy and self.workers.currentData() != 1)
+        self.ieee_pages.setEnabled(self.tail.isEnabled() and self.tail.isChecked())
+        self.quantum.setEnabled(not busy)
+        self.history.setEnabled(not busy)
+        self.folder.setEnabled(bool(self.root))
+        self.stop.setVisible(bool(active and active == self.root))
+        self.run.setVisible(not active)
+        self.stop.setEnabled(not active or not (active / "cancel.request").exists())
+        self.run.setEnabled(False)
+        self.info.setVisible(bool(self.root or self.importing))
+        self.split.setVisible(bool(self.root and not self.importing))
+        self.empty.setVisible(not self.root and not self.importing)
+        if self.importing:
+            self.now.hide()
+            self.quantum.hide()
+            self.tail.hide()
+            self.ieee_pages.hide()
+            self.phase.setText("正在解析入口并归类平台")
+            self.bar.setRange(0, 0)
+            self.overview.clear()
+            self.line.setText("只规划，不启动登录或下载。")
+            return
+        if not self.root:
+            return
+        try:
+            path = self.root/"task.json"
+            signature = (path, path.stat().st_mtime_ns, busy,
+                         tuple((p, x["state"]) for p,x in self.host.items.items()))
+            if self.signature != signature:
+                self.data = json.loads(path.read_text("utf8"))
+                self.render(active == self.root or bool(self.worker))
+                self.signature = signature
+        except (OSError, ValueError, KeyError):
+            self.line.setText("任务记录暂时无法读取，稍后自动重试。")
+            return
+        counts = self.data["counts"]
+        self.run.setEnabled(not busy and self.data["executable"] > counts.get("ok", 0))
+        self.run.setText("无待下载" if self.data["executable"] == counts.get("ok", 0) else
+                         "开始下载" if self.data["phase"] == "planned" else
+                         "补办并续跑" if counts.get("needs_action") else "继续下载")
+
+    def reset_filters(self):
+        self.warning.hide()
+        self.platform = ""
+        self.quantum.setChecked(False)
+        self.search.clear()
+        self.filter.setCurrentIndex(0)
+        self.signature = None
+
+    def select_task(self):
+        self.root = self.history.currentData()
+        self.reset_filters()
+        self.poll(self.host.task)
+
+    def open_folder(self):
+        if self.root:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
+
+    def new(self):
+        dialog = ImportDialog(self)
+        if dialog.exec():
+            try:
+                root = self.host.center.downloads / "tasks" / (datetime.now().strftime("%Y%m%d-%H%M%S-")+secrets.token_hex(3))
+                root.mkdir(parents=True)
+                source = dialog.source
+                if not source:
+                    source = root / "粘贴清单.txt"
+                    source.write_text(dialog.paste.toPlainText(), encoding="utf8")
+                self.worker = start_job(root, source, lookup=dialog.lookup.isChecked())
+                self.importing = root
+                self.warning.hide()
+                self.footer.clear()
+                self.poll(None)
+            except OSError as e:
+                QMessageBox.warning(self, "导入失败", str(e))
+        dialog.deleteLater()
+
+    def launch(self):
+        if not self.root or self.worker or self.host.task:
+            return
+        try:
+            self.warning.hide()
+            finish = bool(self.data["counts"].get("needs_action"))
+            self.worker = start_job(self.root, finish=finish, workers=self.workers.currentData(), tail_parallel=self.tail.isChecked(),
+                                    ieee_tail_pages=self.ieee_pages.currentData() if not self.ieee_pages.isHidden() else 2,
+                                    quantum_arxiv=self.quantum.isVisible() and self.quantum.isChecked())
+            self.poll(None)
+        except OSError as e:
+            QMessageBox.warning(self, "启动失败", str(e))
+
+    def cancel(self):
+        if self.root and self.host.task and self.host.task.get("task_dir") == str(self.root):
+            try:
+                (self.root/"cancel.request").touch()
+                self.stop.setEnabled(False)
+            except OSError as e:
+                QMessageBox.warning(self, "停止失败", str(e))
+
+    def render(self, active):
+        d = self.data
+        phase = d["phase"]
+        self.active = active and d["status"] == "running"
+        current = d.get("current") if self.active else None
+        self.phase.setText("上次运行中断" if d["status"] == "running" and not active else
+                           "已停止" if d["status"] == "cancelled" else PHASES.get(phase, phase))
+        downloads = d.get("downloads",{}) if self.active else {}
+        self.now.setVisible(bool(current or downloads))
+        if downloads:
+            desc = "    ".join(f"{p} · #{i}" for p,i in downloads.items())
+            self.now.setToolTip(desc)
+            desc = f"下载中 {len(downloads)} / {d['download_limit']} 路    " + desc
+            self.now.setText(self.now.fontMetrics().elidedText(desc, Qt.ElideRight, max(self.width()-100, 480)))
+        elif current:
+            r = d["results"][current-1]
+            desc = f"{r['publisher']}   ·   清单第 {current} 条    {r['title'] or r['url']}"
+            self.now.setToolTip(desc)
+            self.now.setText(self.now.fontMetrics().elidedText(desc, Qt.ElideRight, max(self.width()-100, 480)))
+        counts = Counter(d["counts"])
+        self.overview.setText(f"共 {d['total']} 条    ·    {d['platforms']} 个平台    ·    可执行 {d['executable']} 篇")
+        self.bar.setRange(0, max(1,d["executable"]))
+        self.bar.setValue(counts["ok"])
+        self.bar.setToolTip("已下载或校验复用 / 可执行条目")
+        self.line.setText(f"已下载 {counts['ok']} / {d['executable']}     ·     待补办 {counts['needs_action']}"
+                          f"     ·     失败 {counts['error']}     ·     搁置 {counts['held']}     ·     重复 {counts['duplicate']}")
+        groups = defaultdict(list)
+        for r in d["results"]:
+            groups[r["publisher"]].append(r)
+        pending = Counter(r["publisher"] for r in d["results"] if r["status"] not in {"ok","held","duplicate"})
+        self.tail.setVisible(not self.active and not d["counts"].get("needs_action") and
+                             len(pending) > 1 and max(pending["APS"],pending["IEEE Xplore"]) >= 3)
+        self.ieee_pages.setVisible(not self.tail.isHidden() and pending["IEEE Xplore"] >= 3)
+        self.quantum.setVisible(not self.active and any(r["status"] not in ("ok","duplicate")
+                                                       for r in groups.get("Quantum", [])))
+        copies = sum(bool(r.get("fallback_url")) for r in d["results"])
+        if copies:
+            self.line.setText(self.line.text() + f"    ·    含作者版 {copies} 篇")
+        if not self.active and d.get("peak_downloads",0)>1:
+            self.overview.setText(self.overview.text()+f"    ·    峰值 {d['peak_downloads']} 路")
+        order = {"shared":0, "browser":1, "individual":1, "public":2, "held":3}
+        self.names = sorted(groups, key=lambda pub:(order[groups[pub][0]["route"]],pub))
+        self.platforms.setRowCount(len(groups))
+        for i, pub in enumerate(self.names):
+            rows = groups[pub]
+            kind = rows[0]["route"]
+            route = ROUTES[kind]
+            n = Counter(r["status"] for r in rows)
+            total = len(rows)-n["duplicate"]
+            status = route
+            if kind in {"shared", "browser", "individual"}:
+                status = "待复核"
+            states = self.host.task.get("inflight", {}) if self.host.task else {}
+            color = "#536c80"
+            if kind == "held":
+                status, color = "已搁置", COLORS["held"]
+            elif pub in downloads or any(r["index"] == current for r in rows) or (self.active and pub in states):
+                status = "下载中" if phase == "downloading" else "等候登录" if states.get(pub) == "queued_sso" else "认证中"
+                color = COLORS["running"]
+            elif n["ok"] == total:
+                status, color = "已完成", COLORS["ok"]
+            elif n["needs_action"] or n["error"]:
+                status = "待补办" if n["needs_action"] else "有失败"
+                color = COLORS["needs_action"] if n["needs_action"] else COLORS["error"]
+            elif n["ready"] and n["ready"] + n["ok"] == total:
+                status = "公开入口" if kind == "public" else "本次已复核"
+                if any(r.get("gate") == "sample" for r in rows):
+                    status = "固定样本通过"
+                elif all(r.get("gate") == "open" or r.get("access_kind") == "open"
+                         for r in rows if r["status"] == "ready"):
+                    status = "仅开放文章"
+                color = COLORS["ok"]
+            journals = sorted({r["journal"] for r in rows if r.get("journal")})
+            profile = "共用浏览器" if shared_browser(rows[0]) else "独立浏览器"
+            tip = f"{pub} · {route} · {profile}\n"+"\n".join(journals)
+            cell(self.platforms, i, 0, pub, tip=tip)
+            cell(self.platforms, i, 1, status, color, tip)
+            cell(self.platforms, i, 2, f"{n['ok']} / {total}" if kind != "held" else f"{total} 条")
+        if self.platform in self.names:
+            self.platforms.selectRow(self.names.index(self.platform))
+        else:
+            self.platforms.clearSelection()
+        self.filter_rows()
+
+    def select_platform(self, row, col):
+        self.platform = self.names[row]
+        self.filter_rows()
+
+    def clear_platform(self):
+        self.platform = ""
+        self.platforms.clearSelection()
+        self.filter_rows()
+
+    def state(self, row):
+        d = self.data
+        if self.active and row["index"] in d.get("downloads",{}).values():
+            return "running"
+        if self.active and row["index"] in d.get("checking", ()) and row["status"] == "pending":
+            return "checking"
+        if self.active and row["index"] == d.get("current") and row["status"] in ("pending","ready"):
+            return "running" if d["phase"] == "downloading" else "checking"
+        return row["status"]
+
+    def filter_rows(self):
+        if not self.data:
+            return
+        query, status = self.search.text().strip().casefold(), self.filter.currentData()
+        self.filtered = [r for r in self.data["results"]
+                         if (not self.platform or r["publisher"] == self.platform)
+                         and (not status or self.state(r) == status)
+                         and (not query or any(query in str(r.get(k,"")).casefold()
+                             for k in ("publisher","title","ref","journal","url","index","index_url")))]
+        w = self.articles
+        w.setUpdatesEnabled(False)
+        w.setRowCount(len(self.filtered))
+        for i,r in enumerate(self.filtered):
+            title = r["title"] or r["url"] or "未识别题名"
+            status = self.state(r)
+            note = explanation(r)
+            hint = f"第 {r['index']} 条 · {r['publisher']} · {ROUTES[r['route']]}\n{title}\n{r['url']}\n{note}"
+            for j, text in enumerate((r["ref"],title,r["journal"] or "—",r["publisher"],
+                                      status_label(r, status),note)):
+                cell(w,i,j,text, COLORS.get(status) if j == 4 else None, hint)
+        w.setUpdatesEnabled(True)
+        planned = [r for r in self.data["results"] if r["status"] not in {"duplicate", "held"}]
+        counts = Counter(r["route"] for r in planned)
+        shared = sum(shared_browser(r) for r in planned)
+        self.footer.setText(f"{self.platform or '全部平台'} · 显示 {len(self.filtered)} 条    /    "
+                            f"科大认证 {counts['shared']}   公开免费 {counts['public']}   "
+                            f"单独复核 {counts['browser'] + counts['individual']}    /    "
+                            f"共用浏览器 {shared}   独立浏览器 {len(planned) - shared}"
+                            "      双击文献查看详情")
+
+    def details(self, row, col):
+        r = self.filtered[row]
+        d = QDialog(self)
+        d.setWindowTitle("文献详情")
+        box = QVBoxLayout(d)
+        body = QPlainTextEdit()
+        body.setReadOnly(True)
+        body.setPlainText("\n\n".join(str(t) for t in (
+            f"清单第 {r['index']} 条    原编号 {r['ref']}    {STATES.get(self.state(r))}",
+            r["title"],r["journal"],f"{r['publisher']}    {ROUTES[r['route']]}",
+            r.get("index_url"),r["url"],r.get("fallback_url"),r.get("source_url"),r.get("history_url"),
+            explanation(r),r.get("code"),r.get("path")) if t))
+        box.addWidget(body)
+        box.addWidget(action("关闭", d.accept), 0, Qt.AlignRight)
+        d.resize(570,380)
+        d.exec()
+        d.deleteLater()
