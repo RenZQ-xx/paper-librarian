@@ -167,6 +167,10 @@ def download_pdf(
         log.info('下载｜通过 CloakBrowser Chromium 接收 AIP 正式 PDF 及本次签发的重定向资产。')
         data = read_aip_pdf(page, article, evidence, verification_timeout, metrics=metrics, timeouts=pdf_timeouts)
     elif reader is not None and evidence.pdf_button is not None:
+        if article.publisher == "IEEE Xplore" and metrics is not None:
+            pacer = getattr(page, "_paper_ieee_pacer", None)
+            if pacer is not None:
+                pacer.acquire(page, metrics)
         log.info("下载｜通过当前浏览器会话打开 %s 的正式 PDF。", article.publisher)
         if article.publisher in {"Optica Publishing Group","ScienceDirect"} or article.publisher in ADDITIONAL_PROFILES:
             data = reader(page, evidence.pdf_button, article, verification_timeout,

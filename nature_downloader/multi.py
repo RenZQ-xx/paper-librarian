@@ -298,6 +298,8 @@ def _failed(item, exc):
     item.update(status="needs_action" if action else "error", code=code)
     if isinstance(getattr(exc, "http_status", None), int):
         item["http_status"] = exc.http_status
+    if hasattr(exc, "ieee_stage"):
+        item["ieee_stage"] = exc.ieee_stage
     seconds = getattr(exc, "retry_after_seconds", None)
     if seconds is not None:
         item["retry_not_before_utc"] = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
@@ -358,6 +360,12 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
     for result in report["results"]:
         row = selected[result["index"] - 1]
         row.update({k: result[k] for k in ("status", "code", "path", "http_status", "subscription_probe", "ieee_streak") if k in result})
+        if publisher == "IEEE Xplore":
+            for field in ("ieee_stage", "ieee_denial", "retry_after_seconds"):
+                if field in result:
+                    row[field] = result[field]
+            if "ieee_reader" in result.get("metrics", {}):
+                row["ieee_reader"] = result["metrics"]["ieee_reader"]
         row.update(publication_info(result.get("metrics", {})))
         if result.get("index") == report.get("stop_index"):
             row["pause_reason"] = report["stop_reason"]
@@ -369,7 +377,7 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
             row["delivery_retry"] = "verification_network_error"
         if result.get("deferred_retries"):
             row["delivery_retry"] = result["attempts"][0].get("code", "download_failed")
-        if result.get("code") == "rate_limited" and report.get("retry_not_before_utc"):
+        if (result.get("code") == "rate_limited" or result.get("ieee_stage")) and report.get("retry_not_before_utc"):
             row["retry_not_before_utc"] = report["retry_not_before_utc"]
         if dashboard.center and result.get("code") not in {"accepted_no_pdf", "arxiv_withdrawn"}:
             kind = result.get("metrics", {}).get("access_kind")
@@ -386,8 +394,13 @@ def _download(ctx, root, publisher, group, timeout, interval, dashboard, *, noti
                 if x["status"] in {"needs_action", "error"} and x.get("code") != "article_entitlement"]
     stop = next((r for r in failures if r["status"] == "needs_action" or
                  r.get("code") in {"access_denied","rate_limited"}), failures[0] if failures else None)
-    if report.get("stop_index") and not any(r.get("code") in {"access_denied","rate_limited"} for r in failures):
-        stop = selected[report["stop_index"] - 1]
+    if report.get("stop_index"):
+        # Results are sorted by input, not by completion time. Preserve the actual
+        # trigger even when several in-flight IEEE responses were denied.
+        trigger = selected[report["stop_index"] - 1]
+        if (trigger.get("code") in {"access_denied", "rate_limited"}
+                or not any(r.get("code") in {"access_denied", "rate_limited"} for r in failures)):
+            stop = trigger
     for row in selected:
         if row["status"] == "ready":
             row.update(status="needs_action" if code == 2 else "error",

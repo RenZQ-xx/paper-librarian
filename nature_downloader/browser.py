@@ -1,4 +1,7 @@
 import logging
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
 import socket
 import ssl
 from time import monotonic
@@ -310,23 +313,42 @@ def _cloak_browser_session(publisher: str, *, shared: bool = False, optica_neede
         raise BrowserUnavailable("无法验证 CloakBrowser 许可证。请检查网络和许可证状态。") from None
 
 
+def _retry_seconds(value):
+    if not value or len(value) > 64:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        seconds = int(value)
+    else:
+        try:
+            until = parsedate_to_datetime(value)
+            seconds = max(0, ceil((until - datetime.now(timezone.utc)).total_seconds()))
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if seconds <= 2**31 - 1 else None
+
+
 def check_status(status: int, stage: str, *, cf_mitigated: str | None = None,
                  response_host: str | None = None, retry_after: str | None = None) -> None:
     if cf_mitigated == "challenge":
         raise BrowserVerificationRequired(f"{stage}收到 Cloudflare 浏览器验证页（HTTP {status}），已停止。")
-    if status == 420 and response_host in IEEE_HOSTS:
-        error = AccessStopped(f"{stage}收到 IEEE Xplore HTTP 420，已停止该平台请求。")
-        error.http_status = status
-        error.response_host = response_host
+    ieee = response_host in IEEE_HOSTS
+    if status in {401, 403, 429, 451} or (ieee and status == 420):
+        if status == 429:
+            error = RateLimited(f"{stage}收到 HTTP 429，服务器限制访问频率，已停止。")
+        elif status == 420:
+            error = AccessStopped(f"{stage}收到 IEEE Xplore HTTP 420，已停止该平台请求。")
+        else:
+            error = AccessStopped(f"{stage}收到 HTTP {status}，服务器明确拒绝访问，已停止。")
+        if ieee:
+            error.ieee_stage = "reader" if "PDF" in stage else "article"
+            error.http_status = status
+        if ieee or status == 429:
+            error.response_host = response_host
+            seconds = _retry_seconds(retry_after)
+            if seconds is not None:
+                error.retry_after_seconds = seconds
         raise error
-    if status == 429:
-        error = RateLimited(f"{stage}收到 HTTP 429，服务器限制访问频率，已停止。")
-        error.response_host = response_host
-        if retry_after is not None and retry_after.isdecimal():
-            error.retry_after_seconds = int(retry_after)
-        raise error
-    if status in {401, 403, 451}:
-        raise AccessStopped(f"{stage}收到 HTTP {status}，服务器明确拒绝访问，已停止。")
     if stage == "打开论文网页" and status in {502, 504} and retry_after is None:
         raise GatewayError(status)
     if status >= 400:
@@ -579,9 +601,12 @@ def _goto_ieee(page: Page, url: str) -> Response | None:
 
     def observe(response):
         nonlocal stopped
-        if (response.status == 420 and urlsplit(response.url).hostname in IEEE_HOSTS
+        if (response.status in {420, 429} and urlsplit(response.url).hostname in IEEE_HOSTS
                 and response.request.is_navigation_request() and response.frame == page.main_frame):
             stopped = response
+            pacer = getattr(page, "_paper_ieee_pacer", None)
+            if pacer is not None:
+                pacer.denied(page._paper_ieee_index, response)
 
     page.on("response", observe)
     try:

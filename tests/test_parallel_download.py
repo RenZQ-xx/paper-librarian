@@ -231,6 +231,73 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(report["peak_downloads"], 4)
         self.assertEqual(report["downloaded"], len(urls))
 
+    def test_ieee_response_closes_waiting_readers_before_tab_cleanup(self):
+        from nature_downloader.browser import AccessStopped, visit
+        urls = [fixtures.IEEE.replace("803071", str(870000+i)) for i in range(7)]
+        visits = []
+        self.ctx.route("**/*", lambda route: route.fulfill(status=420, headers={"Retry-After":"30"}, body=""))
+
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            visits.append(url)
+            if url == urls[0]:
+                page._paper_ieee_pacer.acquire(page, metrics)
+                return save_pdf(make_pdf(), folder, "first", metrics=metrics)
+            if url == urls[1]:
+                for _ in range(100):
+                    if urls[2] in visits:
+                        break
+                    page.wait_for_timeout(20)
+                self.assertIn(urls[2], visits)
+                try:
+                    visit(page, url)
+                except AccessStopped:
+                    page.wait_for_timeout(350)  # let the waiting peer wake before cleanup
+                    raise
+            else:
+                page._paper_ieee_pacer.acquire(page, metrics)
+            self.fail("unexpected reader start after rejection")
+
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, data = self.run_job(urls, 2)
+        self.assertEqual(code, 1)
+        self.assertCountEqual(visits, urls[:3])
+        self.assertTrue(all(r["stopped_by"] == 2 for r in data["results"][3:]))
+        self.assertTrue(data["results"][1]["ieee_denial"]["retry_after_present"])
+        self.assertEqual(data["results"][2]["code"], "ieee_reader_paused")
+
+    def test_ieee_two_denials_keep_first_trigger_and_longest_deadline(self):
+        from nature_downloader.browser import check_status
+        from datetime import datetime, timezone, timedelta
+        urls = [fixtures.IEEE.replace("803071", str(860000+i)) for i in range(7)]
+        visits = []
+
+        def deliver(ctx, url, folder, *args, page, metrics, **kwargs):
+            visits.append(url)
+            index = urls.index(url)
+            if index == 0:
+                return save_pdf(make_pdf(), folder, "first", metrics=metrics)
+            if index == 1:
+                for _ in range(100):
+                    if urls[2] in visits:
+                        break
+                    page.wait_for_timeout(20)
+                self.assertIn(urls[2], visits)
+            else:
+                page.wait_for_timeout(200)
+            check_status(420, "打开论文网页", response_host="ieeexplore.ieee.org",
+                         retry_after="90" if index == 1 else "15")
+
+        before = datetime.now(timezone.utc)
+        with patch("nature_downloader.multi.process_article"), patch("nature_downloader.batch.process_article", deliver):
+            code, data = self.run_job(urls, 2)
+        self.assertEqual(code, 1)
+        self.assertCountEqual(visits, urls[:3])
+        self.assertTrue(all(r["stopped_by"] == 2 for r in data["results"][3:]))
+        trigger = data["results"][1]
+        self.assertEqual((trigger["ieee_stage"], trigger["http_status"]), ("article", 420))
+        self.assertEqual(trigger["ieee_denial"]["starts_10s"], 0)
+        self.assertGreaterEqual(datetime.fromisoformat(data["cooldowns"]["IEEE Xplore"]), before + timedelta(seconds=90))
+
     def test_rate_limit_stops_new_dispatch_and_drains_inflight(self):
         from nature_downloader.browser import RateLimited
         urls = [fixtures.APS.replace("052319", str(120000+i)) for i in range(24)]

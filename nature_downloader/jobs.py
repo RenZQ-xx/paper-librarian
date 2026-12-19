@@ -56,6 +56,19 @@ def _reason(row):
         return "样本复查未通过，本篇未尝试"
     if row.get("stopped_by"):
         return f"第 {row['stopped_by']} 条触发平台暂停，本篇未尝试"
+    if row.get("code") == "ieee_reader_paused":
+        return "IEEE 已暂停，论文页已打开，未启动阅读器"
+    if row.get("ieee_stage") and row.get("http_status"):
+        stage = "阅读器" if row["ieee_stage"] == "reader" else "论文页"
+        reason = "限流" if row["code"] == "rate_limited" else "拒绝访问"
+        note = f"{stage}{reason} HTTP {row['http_status']}"
+        if row.get("pause_reason"):
+            note += " · 触发暂停"
+        if row.get("ieee_denial", {}).get("hint") == "frequency":
+            note += " · 响应提示请求过密"
+        if row.get("retry_after_seconds") is not None:
+            note += f" · 服务器要求等待 {row['retry_after_seconds']} 秒"
+        return note
     if row.get("restriction_reason") == "ip_download_timeout":
         return "Optica 明确提示当前 IP 因高用量暂停下载"
     if row.get("pause_reason") == "delivery_anomalies":

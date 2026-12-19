@@ -13,6 +13,7 @@ from .aps_routes import APSRoutes
 from .browser import check_optica_health, AccessStopped, BrowserVerificationRequired, browser_session
 from .downloader import PDFNetworkError
 from .ieee import DeliveryGuard
+from .ieee_pacing import ReaderPacer
 from .network import ExpiredPDFLink, GatewayError, ReaderTimeout, network_error
 from .optica_routes import OpticaRoutes, input_doi
 from .sciencedirect_routes import ScienceDirectRoutes,input_doi as sciencedirect_input_doi
@@ -209,6 +210,8 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
             reuse_next=False
             last_article_started=None
             guard = DeliveryGuard(report) if publisher == "IEEE Xplore" else None
+            pacer = ReaderPacer(report, check_cancellation) if guard else None
+
             def check_subscription(item, tab):
                 # A chapter or a back issue may have independent subscription rights.
                 samples = [r["url"] for r in reversed(report["results"]) if r["status"] == "ok"
@@ -277,6 +280,10 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                 tab._paper_continue = (not deferred and item["index"] < last_new
                                         and not min_article_interval and (publisher != "Optica Publishing Group"
                                         or (compare_tabs and metrics["tab_mode"] == "new")))
+                if pacer:
+                    tab._paper_ieee_pacer = pacer
+                    tab._paper_ieee_index = item["index"]
+                    metrics["ieee_start_seconds"] = pacer.snapshot()["seconds"]
                 metrics["route_cache_hit"] = destination != url
                 log.info("%s｜%d/%d %s", "批末补试" if deferred else "批量", item["index"], len(urls), url)
                 outcome = {"phase": "batch_end" if deferred else "main"}
@@ -317,8 +324,12 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                     for field in ("response_host", "retry_after_seconds", "http_status", "reason"):
                         if getattr(exc, field, None) is not None:
                             item[field] = getattr(exc, field)
-                    if getattr(exc,'retry_after_seconds',None) is not None:
-                        report['retry_not_before_utc']=(datetime.now(timezone.utc)+timedelta(seconds=exc.retry_after_seconds)).isoformat()
+                    if pacer and hasattr(exc, "ieee_stage"):
+                        item["ieee_stage"] = exc.ieee_stage
+                        item["ieee_denial"] = pacer.denials.get(item["index"]) or pacer.snapshot()
+                    if getattr(exc, 'retry_after_seconds', None) is not None:
+                        deadline = datetime.now(timezone.utc) + timedelta(seconds=exc.retry_after_seconds)
+                        report["retry_not_before_utc"] = max(report.get("retry_not_before_utc", ""), deadline.isoformat())
                     stop = True
                 except TaskError as exc:
                     item.update(status="error", code=exc.code, message=str(exc))
@@ -343,6 +354,10 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
                     stop = True
                 elif guard and guard.streak == 2:
                     log.warning("IEEE｜连续两次异常，本批余下工作仅保留单页。")
+                if pacer:
+                    if stop:
+                        pacer.stop()
+                    metrics["ieee_end_seconds"] = pacer.snapshot()["seconds"]
                 duration = monotonic() - item_started
                 item["elapsed_seconds"] = round(item.get("elapsed_seconds", 0) + duration, 3)
                 outcome.update(status=item["status"], elapsed_seconds=round(duration, 3))
@@ -367,7 +382,7 @@ def execute_batch(input_file: Path | list[str], output_dir: Path, auth_timeout: 
             if (publisher in TAIL_PUBLISHERS and isinstance(getattr(context, "_paper_tail", None), dict)
                     and auth_timeout is None and not min_article_interval and len(urls) - len(reused) >= 3):
                 work = ({"index": i, "url": url, "metrics": {}} for i, url in enumerate(urls, 1) if i not in reused)
-                queue = TailQueue(context, publisher, work, perform, record, check_cancellation, report)
+                queue = TailQueue(context, publisher, work, perform, record, check_cancellation, report, pacer=pacer)
                 stopped = queue.run(page)
             else:
                 for index, url in enumerate(urls, 1):

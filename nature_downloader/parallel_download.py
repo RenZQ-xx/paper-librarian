@@ -11,6 +11,7 @@ from time import sleep
 from greenlet import greenlet
 from playwright.sync_api import Error
 
+from .ieee_pacing import ReaderGrowth
 from .pdf_viewer import native_pdf_batch
 
 log = logging.getLogger(__name__)
@@ -22,7 +23,8 @@ TAIL_PUBLISHERS = frozenset({"APS", "IEEE Xplore"})
 class AdaptiveWindow:
     """Success earns a slot. Late completions cannot undo a newer backoff."""
 
-    def __init__(self, cap, report):
+    def __init__(self, cap, report, *, publisher=None):
+        self.reader = ReaderGrowth() if publisher == 'IEEE Xplore' else None
         self.cap = cap
         self.report = report
         self.limit = 1
@@ -37,6 +39,7 @@ class AdaptiveWindow:
         if not old:
             return True
         code = item.get("code", "")
+        reason = code or item["status"]
         if stop:
             self.limit = 0
         elif item["status"] == "ok":
@@ -46,12 +49,24 @@ class AdaptiveWindow:
             if self.recovering:
                 self.recovering = False
             elif not self.report.get("serial_only"):
-                self.limit = min(self.cap, old + 1)
+                decision = self.reader.decide(item, old, in_use) if self.reader else "grow"
+                sample = item.get("metrics", {}).get("ieee_reader")
+                if sample:
+                    sample["decision"] = decision
+                if decision == "grow":
+                    self.limit = min(self.cap, old + 1)
+                elif decision in {"reader_wait", "latency", "throughput"} and old > 1:
+                    self.limit -= 1
+                    self.generation += 1
+                    self.recovering = True
+                    reason = decision
         elif (item.get("ieee_streak") or item.get("retryable_delivery_failure") or
               code in {"network_timeout", "network_connection_error", "pdf_response_timeout",
                        "gateway_error", "browser_error"} or
               (code == "download_failed" and item.get("metrics", {}).get("pdf_attempts"))):
             self.generation += 1
+            if self.reader:
+                self.reader = ReaderGrowth()
             self.errors += 1
             self.recovering = True
             self.limit = max(1, min(old, in_use) // 2)
@@ -68,13 +83,14 @@ class AdaptiveWindow:
             return False
         if old != self.limit or item["status"] != "ok":
             self.events.append(dict(index=item["index"], previous=old, target=self.limit,
-                                    in_flight=in_use, reason=code or item["status"]))
+                                    in_flight=in_use, reason=reason))
         return stop
 
 
 class TailQueue:
     """Cooperative consumers, one ordered report. All run on the browser thread."""
-    def __init__(self, ctx, publisher, items, perform, record, check, report):
+    def __init__(self, ctx, publisher, items, perform, record, check, report, *, pacer=None):
+        self.pacer = pacer
         self.ctx = ctx
         self.publisher = publisher
         self.items = deque(items)
@@ -84,13 +100,19 @@ class TailQueue:
         self.report = report
         self.stopped = False
         self.busy = self.opening = 0
-        self.window = AdaptiveWindow(ctx._paper_caps[publisher], report)
+        self.window = AdaptiveWindow(ctx._paper_caps[publisher], report, publisher=publisher)
         self.error = None
         self.inflight = 0
 
     def consume(self, tab):
         while self.items and not self.stopped:
             self.check()
+            if self.pacer and self.pacer.stopped:
+                # The denial callback may precede the reporting worker's return.
+                if tab is self.primary and self.inflight:
+                    self.ctx._paper_blank_page.wait_for_timeout(40)
+                    continue
+                break
             # Drain work already issued before a reduction. Never refill a
             # retired slot, even if the primary happens to finish first.
             if self.inflight >= self.window.limit or (tab is not self.primary and self.window.limit == 1):
@@ -109,8 +131,10 @@ class TailQueue:
                     stop = self.window.observe(item, generation, self.inflight, stop)
                     if self.window.limit < before:
                         log.warning("自适应下载｜%s 第 %d 条出现 %s，目标降至 %d 路。",
-                                    self.publisher, item["index"], item.get("code"), self.window.limit)
+                                    self.publisher, item["index"], self.window.events[-1]["reason"], self.window.limit)
                     if stop:
+                        if self.pacer:
+                            self.pacer.stop()
                         self.stopped = True
                         self.report["status"] = item["status"]
                         self.report.setdefault("stop_index", item["index"])
@@ -127,7 +151,8 @@ class TailQueue:
         return len(self.items) * mean / (1 + self.busy)
 
     def launch(self, loop):
-        if (self.stopped or self.report.get("serial_only") or self.busy + 1 >= self.window.limit
+        if (self.stopped or (self.pacer and self.pacer.stopped)
+                or self.report.get("serial_only") or self.busy + 1 >= self.window.limit
                 or len(self.items) <= self.opening):
             return False
         self.opening += 1

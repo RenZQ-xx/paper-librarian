@@ -146,6 +146,10 @@ def wait_for_pdf_response(
         if (status in {401, 429, 451} or (status == 403 and mitigation != "challenge")
                 or (status == 420 and publisher == "IEEE Xplore")):
             denial = response
+            if publisher == "IEEE Xplore":
+                pacer = getattr(page, "_paper_ieee_pacer", None)
+                if pacer is not None:
+                    pacer.denied(page._paper_ieee_index, response)
         elif (publisher in {DGB, "MIT DSpace"} and status in {202, 405}
               and (response.headers.get("x-amzn-waf-action") in {"captcha", "challenge"}
                    or (publisher == "MIT DSpace" and status == 405 and mime == "text/html"))):

@@ -609,7 +609,7 @@ class TaskBoard(QWidget):
         if not self.data:
             return
         query, status = self.search.text().strip().casefold(), self.filter.currentData()
-        refs = {r["index"]:r["ref"] for r in self.data["results"]}
+        by_index = {r["index"]:r for r in self.data["results"]}
         self.filtered = [r for r in self.data["results"]
                          if (not self.platform or r["publisher"] == self.platform)
                          and (not status or self.state(r) == status)
@@ -622,9 +622,15 @@ class TaskBoard(QWidget):
             title = r["title"] or r.get("citation") or r["url"] or "未识别题名"
             status = self.state(r)
             note = explanation(r)
-            if r.get("stopped_by") in refs:
-                note = f"因原编号 {refs[r['stopped_by']]} 暂停"
+            trigger = by_index.get(r.get("stopped_by"))
+            if trigger:
+                note = f"因原编号 {trigger['ref']} 暂停"
+                if trigger.get("ieee_stage"):
+                    note = f"IEEE 暂停 · HTTP {trigger['http_status']}（原编号 {trigger['ref']}）"
             hint = f"第 {r['index']} 条 · {r['publisher']} · {ROUTES[r['route']]}\n{title}\n{r['url']}\n{note}"
+            if denial := (trigger or r).get("ieee_denial"):
+                hint += (f"\n拒绝时近 10 / 30 秒阅读器启动次数 "
+                         f"{denial['starts_10s']} / {denial['starts_30s']}")
             for j, text in enumerate((r["ref"],title,r["journal"] or "—",r["publisher"],
                                       status_label(r, status),note)):
                 cell(w,i,j,text, COLORS.get(status) if j == 4 else None, hint)
