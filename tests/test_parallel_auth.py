@@ -77,6 +77,174 @@ class ParallelTests(unittest.TestCase):
         self.assertFalse(list(folder.rglob("*.pdf")))
         return code, json.loads((folder/"multi-results.json").read_text("utf8"))
 
+    def probe_scenario(self, start, *, popup=False, defer=False, wrong=False, enabled=True):
+        """All navigation, including the verification transition, is local."""
+        from nature_downloader import ustc_consent
+        from tests.test_ustc_consent import FORM, URL
+        from nature_downloader import browser
+        self.ctx.set_offline(True)
+        sd = "https://www.sciencedirect.com/science/article/pii/S0166361522001300"
+        other = sd.replace("S0166361522001300", "S0304397501003759")
+        gate = "https://auth.elsevier.com/ShibAuth/institutionLogin"
+        done = "https://www.sciencedirect.com/"
+        logins = []
+        visits = []
+        passed = False
+        original = self.serve
+
+        def serve(route):
+            nonlocal passed
+            req = route.request
+            url = req.url
+            if url in (sd, other):
+                visits.append(url)
+                if passed or url == other:
+                    pii = url.rsplit("/", 1)[1]
+                    route.fulfill(content_type="text/html",
+                                  body=f'<a href="/science/article/pii/{pii}/pdfft">View PDF</a>')
+                elif start == "modal":
+                    route.fulfill(content_type="text/html", body='<meta charset="utf-8"><div role="dialog">通过您的组织访问 SeamlessAccess</div>')
+                else:
+                    target = "window.open" if popup else "location.assign"
+                    route.fulfill(status=403, headers={"cf-mitigated":"challenge"}, content_type="text/html",
+                                  body=f"<script>setTimeout(()=>{target}('{gate}'), 150)</script>")
+            elif url.startswith(gate):
+                if start == "denied":
+                    route.fulfill(status=429, headers={"Retry-After":"60"})
+                else:
+                    route.fulfill(content_type="text/html",body=f"<script>location.href='{URL}'</script>")
+            elif url == URL:
+                logins.append(req.frame.page)
+                body = FORM.replace("document.title=this.duration.value",
+                                    f"if(this.duration.value=='changes') location.href='{done}'")
+                route.fulfill(content_type="text/html",body=body)
+            elif url == done:
+                passed = True
+                route.fulfill(content_type="text/html",body="Home")
+            else:
+                original(route)
+        self.serve = serve
+        if defer:
+            self.center.remember(dict(publisher="ScienceDirect", profile="shared", url=sd, checked=True,
+                                      status="ready", required_login=True, access_kind="available"))
+        navigate = browser._goto_sciencedirect
+        def redirect(page, url):
+            if start == "direct" and not passed:
+                visits.append(url)
+                return page.goto(URL)
+            if wrong and passed:
+                return page.goto(other if wrong == "article" else IOP)
+            return navigate(page, url)
+        with patch.object(browser, "_goto_sciencedirect", redirect), \
+                patch.object(ustc_consent, "SETTING", Path(__file__) if enabled else self.root/"off"):
+            code, report = self.run_list([other if defer else sd, IOP], timeout=3, force=False)
+        return code, report, visits, logins, passed
+
+    def test_probe_challenge_to_consent(self):
+        code, report, visits, logins, passed = self.probe_scenario("challenge")
+        row = report["results"][0]
+        self.assertEqual(code, 0, row)
+        self.assertEqual(row["consent"], "consent_sent")
+        self.assertIn("sso", row["stage_seconds"])
+        self.assertTrue(row["login_confirmed"] and passed)
+        self.assertEqual((report["peak_sso"], len(logins), len(visits)), (1,1,2))
+
+    def test_probe_organization_modal_uses_registered_entry(self):
+        code, report, visits, logins, passed = self.probe_scenario("modal")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["results"][0]["probe_handoff"], "organization")
+        self.assertEqual((len(logins), len(visits), passed), (1,2,True))
+
+    def test_probe_disabled_consent_never_submits(self):
+        code, report, visits, logins, passed = self.probe_scenario("direct", enabled=False)
+        self.assertFalse(passed)
+        self.assertEqual(report["results"][0]["status"], "needs_action")
+        self.assertEqual(len(logins), 1)
+
+    def test_probe_direct_to_consent(self):
+        code, report, visits, logins, passed = self.probe_scenario("direct")
+        self.assertEqual(code, 0, report)
+        self.assertEqual((len(logins), len(visits), passed), (1,2,True))
+
+    def test_probe_challenge_popup_owned_and_rechecked(self):
+        code, report, visits, logins, passed = self.probe_scenario("challenge", popup=True)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((len(logins), len(visits), passed), (1,2,True))
+        self.assertTrue(logins[0].is_closed())
+
+    def test_probe_external_does_not_authorize(self):
+        code, report, visits, logins, passed = self.probe_scenario("challenge", defer=True)
+        self.assertEqual(code, 0, report)
+        self.assertFalse(passed)
+        self.assertEqual(report["probes"]["ScienceDirect"]["code"],"authentication_required")
+        self.assertEqual(report["ready"],2)
+
+    def test_probe_denial_while_verifying(self):
+        code, report, visits, logins, passed = self.probe_scenario("denied")
+        self.assertEqual(report["results"][0]["code"],"rate_limited")
+        self.assertFalse(passed or logins)
+
+    def test_probe_recheck_wrong_article_never_admits(self):
+        code, report, visits, logins, passed = self.probe_scenario("direct", wrong="article")
+        self.assertTrue(passed)
+        self.assertEqual(report["ready"], 1)
+        self.assertEqual(report["results"][0]["status"], "error")
+
+    def test_probe_recheck_wrong_platform_never_admits(self):
+        code, report, visits, logins, passed = self.probe_scenario("direct",wrong=True)
+        self.assertTrue(passed)
+        self.assertEqual(report["ready"],1)
+        self.assertNotEqual(report["results"][0]["status"],"ready")
+
+    def test_probe_password_waits_for_peer_then_reuses_session(self):
+        from nature_downloader import browser
+        sd = "https://www.sciencedirect.com/science/article/pii/S0166361522001300"
+        school = "https://idp.ustc.edu.cn/idp/profile/"
+        self.ctx.set_offline(True)
+        seen = []
+        original = self.serve
+        def serve(route):
+            url = route.request.url
+            if url == sd and not seen:
+                return route.fulfill(status=403, headers={"cf-mitigated": "challenge"},
+                    content_type="text/html", body=f'<script>setTimeout(()=>location.href="{school}second",250)</script>')
+            if url == school+"first":
+                body = '<input type="password">'
+            elif url == school+"second":
+                body = '<input type="password">'
+            elif url == LOGIN_URLS["ScienceDirect"]:
+                seen.append(url)
+                body = '<script>location.href="https://www.sciencedirect.com/"</script>'
+            elif url == sd:
+                body = '<a href="/science/article/pii/S0166361522001300/pdfft">View PDF</a>'
+            else:
+                return original(route)
+            route.fulfill(content_type="text/html",body=body)
+        self.serve = serve
+        first = True
+        goto = browser._goto_ieee
+        def redirect(page, url):
+            nonlocal first
+            if first:
+                first = False
+                return page.goto(school+"first")
+            return goto(page,url)
+        order = []
+        def tick(pool):
+            a, b = pool.running.get("IEEE Xplore"), pool.running.get("ScienceDirect")
+            if a and b and a.event == "school_login" and b.event == "queued_sso" and not order:
+                order.append(pool.waiting[0].pub)
+                a.page.evaluate("location.href='https://ieeexplore.ieee.org/'")
+        self.tick = tick
+        with patch.object(browser, "_goto_ieee", redirect):
+            code, report = self.run_list([IEEE,sd])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(order, ["IEEE Xplore"])
+        self.assertEqual(seen, [LOGIN_URLS["ScienceDirect"]])
+        self.assertEqual(report["peak_sso"],1)
+        self.assertNotIn("school_login",report["results"][1])
+        self.assertIn("queued_sso",report["results"][1]["stage_seconds"])
+
     def test_shared_external_probe_stays_outside_task_and_closes(self):
         self.center.remember(dict(publisher="Springer Nature Link", profile="shared", url=SPR,
                                   status="ready", checked=True, required_login=True, access_kind="available"))

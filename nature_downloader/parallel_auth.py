@@ -155,9 +155,16 @@ class Lane:
         if event in {"aps_entry", "aps_search", "aps_return", "terms_sent", "consent_sent", "returned", "sso"}:
             self.mark(event)
         if event == "returned":
+            if "idp_seen" in self.row.get("auth_timeline", {}):
+                self.pool.school_generation += 1
             self.release("returned")
         if event in HUMAN:
-            if self not in self.pool.waiting:
+            # A password/consent page holding the only sign-in slot blocks all peers.
+            if self.holding is not None and event in {"school_login", "terms_review", "consent_review"}:
+                if self in self.pool.waiting:
+                    self.pool.waiting.remove(self)
+                self.pool.waiting.insert(0, self)
+            elif self not in self.pool.waiting:
                 self.pool.waiting.append(self)
         elif self in self.pool.waiting:
             self.pool.waiting.remove(self)
@@ -189,6 +196,7 @@ class Pool:
         self.origin = monotonic()
         self.wall_start = time()
         self.sso_limit = sso_limit
+        self.school_generation = 0
         self.phase = "first" if sso_limit > 1 else "serial"
         self.changed = False
         self.ctx = ctx

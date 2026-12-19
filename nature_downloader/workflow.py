@@ -103,7 +103,10 @@ def process_article(
         with measure(metrics, "page_setup_seconds"):
             page = context.new_page()
     isolated = getattr(context, "_parallel_delivery", False) is True
-    owned = WorkTabs(page) if current_lane.get() is not None or isolated else None
+    shared_probe = (check_only and auth_timeout is not None and not reauthenticate
+                    and getattr(context, "_paper_ustc_shared", False) is True)
+    parallel = current_lane.get() is not None or isolated
+    owned = WorkTabs(page) if parallel or shared_probe else None
     keep = False
     try:
         publisher = browser_publisher(url)
@@ -163,8 +166,13 @@ def process_article(
                                 adapter.login_instructions, renew_platform=publisher,
                                 login_url=entry, open_login=getattr(adapter, "open_login", None))
         log.info("解析｜打开论文或跟随 DOI 重定向。")
-        with measure(metrics, "navigation_seconds"):
-            visit(page, url, verification_timeout=auth_timeout)
+        handed_off = False
+        if shared_probe and (publisher in SHARED_PUBLISHERS or publisher == ROYAL):
+            from .probe_auth import open_sample
+            handed_off = open_sample(page, owned, publisher, url, manual_resume, auth_timeout, metrics, defer_login)
+        else:
+            with measure(metrics, "navigation_seconds"):
+                visit(page, url, verification_timeout=auth_timeout)
         if publisher == DGB:
             if expected_doi != degruyter_doi(page.url):
                 raise TaskError("De Gruyter Brill 文章路径与请求不一致。")
@@ -281,7 +289,7 @@ def process_article(
 
         if check_only and defer_login:
             raise AuthenticationRequired("固定样本要求登录，先检查本批论文是否需要认证。")
-        if reauthenticate:
+        if reauthenticate or handed_off:
             raise AuthenticationRequired("重新认证后代表文章仍需登录，已停止重复发起认证。")
         login_destination = INSTITUTION_LOGIN_URLS.get(article.publisher)
         login_url = login_destination(article) if login_destination is not None else None
@@ -352,6 +360,11 @@ def process_article(
         with measure(metrics,'tab_cleanup_seconds'):
             if metrics is not None:
                 metrics["continued_directly"] = keep
-            closed = (owned.close(keep=keep) if owned else
-                      close_task_tabs(context,before,page,owns_source=owns_page,keep=keep))
+            if parallel:
+                closed = owned.close(keep=keep)
+            else:
+                # Serial probes also track popups, but the normal serial cleanup
+                # owns the source page and preserves the session's blank tab.
+                closed = owned.close(keep=True) if owned else 0
+                closed += close_task_tabs(context, before, page, owns_source=owns_page, keep=keep)
         if metrics is not None:metrics['task_tabs_closed']=metrics.get('task_tabs_closed',0)+closed

@@ -77,6 +77,7 @@ def wait_for_access(
     login_instructions: str,
     *,
     renew_platform: str | None = None,
+    probe=None,
     login_url: str | None = None,
     open_login: Callable[[Page], None] | None = None,
 ) -> Page:
@@ -88,10 +89,10 @@ def wait_for_access(
     popups: list[Page] = []
     if article is None:
         from .ustc import RETURN_HOSTS
-        if renew_platform not in RETURN_HOSTS:
+        if not probe and renew_platform not in RETURN_HOSTS:
             raise TaskError("没有可用的机构重新认证入口。")
         publisher = renew_platform
-        publisher_host = RETURN_HOSTS[publisher]
+        publisher_host = probe.host if probe else RETURN_HOSTS[publisher]
     else:
         publisher = article.publisher
         publisher_host = urlsplit(article.url).hostname
@@ -100,7 +101,7 @@ def wait_for_access(
     refreshed_return=False
     springer_return = None
     checked_preview = False
-    school_login = login_url is not None and (
+    school_login = probe is not None or login_url is not None and (
         getattr(context, "_paper_ustc_shared", False) is True
         or getattr(context, "_paper_ustc_direct", False) is True
     )
@@ -111,7 +112,7 @@ def wait_for_access(
         from .ustc_consent import Consent, Terms
         consent = Consent(publisher)
         terms = Terms(publisher)
-    if publisher == "APS" and getattr(context, "_paper_ustc_shared", False) is True:
+    if probe is None and publisher == "APS" and getattr(context, "_paper_ustc_shared", False) is True:
         from .aps import APSInstitution
         picker = APSInstitution()
 
@@ -270,6 +271,17 @@ def wait_for_access(
         popup.on("close", record_popup_closed)
 
     current = current_lane.get()
+    if probe:
+        probe.check()
+        if probe.returned(page):
+            auth_event(context, "returned")
+            return page
+        if page.is_closed():
+            raise AuthenticationRequired("机构认证页已关闭。")
+        if urlsplit(page.url).netloc == "idp.ustc.edu.cn":
+            school_pages.add(page)
+            if current:
+                current.mark("idp_seen")
     if current:
         context.on("request", record_handoff)
     if publisher == "Optica Publishing Group":
@@ -298,7 +310,10 @@ def wait_for_access(
                 check_denial()
                 if not shared or _school_screen(page) != "stale":
                     raise
-        open_entry()
+        # Do not overwrite a live consent page. Reopen only a known institution
+        # chooser or an older password form after a peer's school return.
+        if probe is None or (entry and probe.should_open_entry(page, current)):
+            open_entry()
         retried = False
         password_tab = None
         if school_login or picker:
@@ -326,6 +341,12 @@ def wait_for_access(
             prompt_at = time.monotonic() + 20
         while time.monotonic() < deadline:
             check_denial()
+            if probe:
+                probe.check()
+                if (verification_page is None and not any(not p.is_closed() for p in popups)
+                        and probe.returned(page)):
+                    auth_event(context, "returned")
+                    return page
             if shared and verification_page is None:
                 target = next((t for t in reversed(popups) if not t.is_closed()), page)
                 screen = _school_screen(target)

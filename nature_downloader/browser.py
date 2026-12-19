@@ -346,7 +346,7 @@ class _OpticaDoiTarget:
 
 def wait_for_browser_verification(
     page: Page, article: Article | _OpticaDoiTarget, timeout: float, *,
-    matches_url: Callable[[str], bool] | None = None, document: str = "原论文页",
+    matches_url: Callable[[str], bool] | None = None, document: str = "原论文页", probe=None,
 ) -> None:
     publisher = article.publisher
     matches_url = matches_url or article.matches
@@ -382,6 +382,8 @@ def wait_for_browser_verification(
         while document_loaded is None:
             if control:
                 control()
+            if probe and probe.poll():
+                return  # transfer this page without declaring a successful challenge
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError("verification timeout")
@@ -593,7 +595,7 @@ def _goto_ieee(page: Page, url: str) -> Response | None:
     return stopped or response
 
 
-def visit(page: Page, url: str, *, verification_timeout: float | None = None) -> None:
+def visit(page: Page, url: str, *, verification_timeout: float | None = None, probe=None) -> None:
     url = official_landing(url)
     publisher = browser_publisher(url)
     try:
@@ -672,7 +674,10 @@ def visit(page: Page, url: str, *, verification_timeout: float | None = None) ->
             article = _optica_verification_article(url, response)
             if verification_timeout is None or article is None:
                 raise BrowserVerificationRequired("Optica 要求手动完成网站验证，请在前台打开出版社论文页验证。")
-            wait_for_browser_verification(page, article, verification_timeout)
+            if probe is None:
+                wait_for_browser_verification(page, article, verification_timeout)
+            else:
+                wait_for_browser_verification(page, article, verification_timeout, probe=probe)
             return
         mitigation = response.headers.get("cf-mitigated")
         if verification_timeout is not None and mitigation == "challenge" and response.status in {200, 403, 503}:
@@ -685,7 +690,7 @@ def visit(page: Page, url: str, *, verification_timeout: float | None = None) ->
                     doi_suffix = target.path.partition("/10.1103/")[2].lower()
                     article = Article(f"aps-{doi_suffix}", response.url, "APS")
             if article is not None and article.publisher in CLOAK_PUBLISHERS:
-                wait_for_browser_verification(page, article, verification_timeout)
+                wait_for_browser_verification(page, article, verification_timeout, probe=probe)
                 return
         check_status(response.status, "打开论文网页", cf_mitigated=mitigation,
                      response_host=urlsplit(response.url).hostname, retry_after=response.headers.get("retry-after"))
